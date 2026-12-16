@@ -59,6 +59,8 @@ EXTREME = False
 BOKGAK = False
 BOKGAK_FLOORS = {5: "SpringCultivationBokGak", 6: "SpringCultivation"}
 BOKGAK_LAST_FLOOR = 6
+ENK_BOXES = 0          # Enkephalin Boxes the bot may use per session when out of modules
+ENK_BOXES_USED = 0
 # A floor's Hard switch: starts Normal, switches to HARD_TARGET at
 # HARD_FROM_FLOOR.
 # Ordinary runs use HARD_FROM_FLOOR=1 so HARD == HARD_TARGET.

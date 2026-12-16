@@ -43,6 +43,64 @@ def check_enkephalin(shift=0):
         except Exception:
             pass
 
+# Charge Enkephalin window (also opens by itself when a claim needs more modules)
+ENK_TAB_MODULES = (757, 339)
+ENK_TAB_BOXES = (1163, 339)
+ENK_MAX = (1208, 496)
+
+
+def _enk_confirm():
+    """Press Confirm in the Charge Enkephalin window. False if it did nothing (disabled)."""
+    try:
+        Action("ConfirmInvert.1", ver="connecting").execute(click)
+    except RuntimeError:
+        return False
+    connection()
+    time.sleep(0.5)
+    return True
+
+
+def refill_modules():
+    """The Charge Enkephalin window is open because a claim needs more modules.
+    Convert the enkephalin there is into modules; when there is none, use one
+    Enkephalin Box first (only if allowed, up to p.ENK_BOXES per session).
+    Returns True if modules were added, so the claim can be tried again."""
+    win_click(*ENK_TAB_MODULES)
+    time.sleep(0.6)
+    if now.button("enk_insufficient"):
+        if p.ENK_BOXES_USED >= p.ENK_BOXES:
+            if p.ENK_BOXES:
+                logging.warning("Out of modules: the %d Enkephalin Box(es) allowed "
+                                "this session are used up", p.ENK_BOXES)
+            return False
+        win_click(*ENK_TAB_BOXES)
+        time.sleep(0.6)
+        if not now.button("enk_box"):
+            logging.warning("Out of modules: could not open the Use Boxes tab")
+            return False
+        if not _enk_confirm():  # count stays at 1 box
+            logging.warning("Out of modules: no Enkephalin Box could be used (none left?)")
+            return False
+        p.ENK_BOXES_USED += 1
+        logging.info("Used an Enkephalin Box (+60 enkephalin), %d/%d this session",
+                     p.ENK_BOXES_USED, p.ENK_BOXES)
+        if not now.button("out_of_fuel"):
+            return True  # the window closed; claiming again reopens it and converts then
+        win_click(*ENK_TAB_MODULES)
+        time.sleep(0.6)
+        if now.button("enk_insufficient"):
+            return False
+    win_click(*ENK_MAX)
+    time.sleep(0.3)
+    if not _enk_confirm():
+        return False
+    logging.info("Converted enkephalin into modules")
+    if now.button("out_of_fuel"):
+        gui.press("esc")
+        time.sleep(0.5)
+    return True
+
+
 # Difficulty (20/30/40/50/60) -> PTH stem for the Thread Lux level card.
 _THD_LEVEL_TEMPLATES = {
     20: "lux_lv20",

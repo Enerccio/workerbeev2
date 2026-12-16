@@ -9,7 +9,7 @@ from .move import move
 from .grab import grab_card, grab_EGO, confirm, get_adversity
 from .shop import (shop, finish_gift_scan, late_gift_scan, snapshot_runwide,
                    start_skill_swaps)
-from .lux import grind_lux, check_enkephalin
+from .lux import grind_lux, check_enkephalin, refill_modules
 from .teams import TEAMS, HARD
 from .utils import params as p
 from .utils import envcheck
@@ -685,6 +685,7 @@ end_locations = {
 
 def dungeon_end():
     failed = 0
+    refills = 0
     while True:
         try:
             for key in end_locations.keys():
@@ -700,6 +701,12 @@ def dungeon_end():
         except gui.PauseException as e:
             pause(e.window)
         if now.button("out_of_fuel"):
+            # Not enough modules to claim: convert enkephalin (or use a box)
+            # and claim again.
+            if refills < 10 and refill_modules():
+                refills += 1
+                failed = 0
+                continue
             logging.error("We are out of enkephalin!")
             if p.ALTF4: close_limbus()
             if p.APP: QMetaObject.invokeMethod(p.APP, "stop_execution", Qt.ConnectionType.QueuedConnection)
@@ -1048,6 +1055,8 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
     p.RESTART = settings['restart']
     p.ALTF4, p.ALTF4_lux = settings['altf4']
     p.NETZACH = settings['enkephalin']
+    p.ENK_BOXES = int(settings.get('enk_boxes', 0) or 0)
+    p.ENK_BOXES_USED = 0
     p.SKIP = settings['skip']
     p.BUFF = settings['buff']
     p.CARD = settings['card']

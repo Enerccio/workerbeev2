@@ -3861,7 +3861,8 @@ class MirrorDungeonPage(QWidget):
             lambda label: self._seed_flip(label))
         self._custom_run.toggled.connect(
             lambda on: self._seed_flip() if on else None)
-        for sb in (self._run_count, self._retry_count, self._pack_refreshes):
+        for sb in (self._run_count, self._retry_count, self._pack_refreshes,
+                   self._enk_boxes):
             sb.valueChanged.connect(self._save_state)
         for tog in self._behaviour.values():
             tog.toggled.connect(self._save_state)
@@ -3897,6 +3898,7 @@ class MirrorDungeonPage(QWidget):
             "run_count": self._run_count.value(),
             "retry_count": self._retry_count.value(),
             "pack_refreshes": self._pack_refreshes.value(),
+            "enk_boxes": self._enk_boxes.value(),
             # The shop steps are stored as the skips the backend reads.
             "behaviour": {
                 **{k: t.isChecked() for k, t in self._behaviour.items()},
@@ -4142,7 +4144,8 @@ class MirrorDungeonPage(QWidget):
             self._apply_custom_run(cr)
             for key, sb in (("run_count", self._run_count),
                             ("retry_count", self._retry_count),
-                            ("pack_refreshes", self._pack_refreshes)):
+                            ("pack_refreshes", self._pack_refreshes),
+                            ("enk_boxes", self._enk_boxes)):
                 if key in s:
                     sb.setValue(int(s[key]))
             for k, v in (s.get("behaviour") or {}).items():
@@ -4493,7 +4496,19 @@ class MirrorDungeonPage(QWidget):
         self._pack_refreshes.setRange(0, 99)
         self._pack_refreshes.setValue(7)
         self._pack_refreshes.setFixedWidth(90)
+        # Out of modules at a claim: the bot converts the enkephalin there is;
+        # with none, it may open this many Enkephalin Boxes (+60) a session.
+        self._enk_boxes = QSpinBox(section)
+        self._enk_boxes.setObjectName("runCount")
+        self._enk_boxes.setRange(0, 999)
+        self._enk_boxes.setValue(0)
+        self._enk_boxes.setFixedWidth(90)
+        self._enk_boxes.setToolTip(
+            "When a claim needs more modules, the bot converts the enkephalin "
+            "there is. With none, it uses an Enkephalin Box (+60) first, up to "
+            "this many per session. 0 = never.")
         numbers = {
+            "enk_boxes": ("Enkephalin Boxes / session", self._enk_boxes, "bolt"),
             "pack_refreshes": ("Pack refreshes", self._pack_refreshes, "dice"),
             "retry_count": ("Retry count on defeat", self._retry_count, "hash"),
         }
@@ -4511,8 +4526,9 @@ class MirrorDungeonPage(QWidget):
         }
         by_key = {r[0]: r for r in rows}
         groups = (
-            ("RUN", ("bonus", "bonus_one", "enkephalin", "skip", "winrate",
-                     "swap_max_energy", "wishmaking", "pack_refreshes")),
+            ("RUN", ("bonus", "bonus_one", "enkephalin", "enk_boxes", "skip",
+                     "winrate", "swap_max_energy", "wishmaking",
+                     "pack_refreshes")),
             ("ON DEFEAT", ("restart", "retry_count", "claim_on_defeat")),
             ("WHEN FINISHED", ("altf4", "logout_on_finish")),
         )

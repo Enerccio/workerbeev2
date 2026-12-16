@@ -98,6 +98,8 @@ REG = {
     "ConfirmInvert.1": ( 987,  704,  318,  130),
     "infinite_off"   : (1690,  500,   45,   30),
     "out_of_fuel"    : ( 750,  150,  424,   66),
+    "enk_insufficient": ( 800,  705,  320,   60),   # Charge Enkephalin: nothing to convert
+    "enk_box"        : ( 900,  385,  200,   75),   # Charge Enkephalin: "Box" of the Use Boxes tab item
     # regions not binded to an image
     "money!"         : (1526,   52,   80,   30),
     "gifts!"         : (1173,  324,  129,  125),

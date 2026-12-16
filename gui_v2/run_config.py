@@ -597,6 +597,7 @@ def build_settings(md_state: dict) -> dict:
         "pack_search_floors": ps_floors,
         # General-tab numeric inputs (previously saved but never consumed).
         "retry_count": int(md_state.get("retry_count", 0) or 0),
+        "enk_boxes": int(md_state.get("enk_boxes", 0) or 0),
         "pack_refreshes": int(md_state.get("pack_refreshes", 7) if
                               md_state.get("pack_refreshes") is not None else 7),
         "swap_max_energy": bool(beh.get("swap_max_energy", False)),
