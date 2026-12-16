@@ -687,8 +687,23 @@ def format_lvl(lvl):
 
 def floor_limit():
     """Exclusive upper bound: 16 for Extreme (1-15), 6 for Normal/Hard (1-5).
-    Extreme 6-10/11-15 reuse the floor-5/floor-15 pools via format_lvl."""
+    Extreme 6-10/11-15 reuse the floor-5/floor-15 pools via format_lvl.
+    A BokGak run reaches the pack choice of the floor after its last one,
+    where it ends."""
+    if getattr(p, "BOKGAK", False):
+        return p.BOKGAK_LAST_FLOOR + 2
     return 16 if p.EXTREME else 6
+
+
+def apply_bokgak_packs():
+    """BokGak mode: its target packs come first on their floors and are
+    never avoided. Call after the pack tables are (re)built."""
+    if not getattr(p, "BOKGAK", False):
+        return
+    for floor, target in p.BOKGAK_FLOORS.items():
+        key = f"floor{floor}"
+        p.PICK[key] = [target] + [x for x in p.PICK.get(key, []) if x != target]
+        p.IGNORE[key] = [x for x in p.IGNORE.get(key, []) if x != target]
 
 def generate_packs_all(input_priority):
     priority, priority_f = input_priority

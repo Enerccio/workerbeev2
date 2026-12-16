@@ -667,11 +667,14 @@ def build_md_run(md_state: dict, sinner_sel: dict, sinner_excl: dict = None):
                                    md_state.get("global_packs", {}))
 
     teams = {}
+    bokgak = {}
     key = 0
     for team in md_state.get("teams", []) or []:
         status = [a for a in team.get("affinities", []) if a in _STATUS_INDEX]
         if not status:
             continue  # a team with no status affinity can't drive gifts
+        if team.get("bokgak"):
+            bokgak[str(key)] = True   # Spring Cultivation BokGak; Hard runs only
         teams[key] = {
             "affinity": [_STATUS_INDEX[a] for a in status],
             "affinity_idx": 0,
@@ -689,6 +692,7 @@ def build_md_run(md_state: dict, sinner_sel: dict, sinner_excl: dict = None):
             "(Burn, Rupture, Slash, ...) in Mirror Dungeon."
         )
 
+    settings["bokgak"] = bokgak
     count = int(md_state.get("run_count", 1) or 1)
     return count, teams, settings, hard
 

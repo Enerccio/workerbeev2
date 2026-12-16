@@ -233,7 +233,9 @@ def md_summary(md: dict, app: dict | None = None) -> list:
         for t in md.get("teams") or []:
             if not isinstance(t, dict):
                 continue
-            affs = _join(t.get("affinities"), "")
+            affs = _join(list(t.get("affinities") or [])
+                         + (["BokGak"] if t.get("bokgak") and md.get(
+                             "difficulty", "Hard") in ("Hard", "Extreme") else []), "")
             name = str(t.get("name") or "Team")
             names.append("%s (%s)" % (name, affs) if affs else name)
         team = [("Team rotation" if len(names) > 1 else "Team",

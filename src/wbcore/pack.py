@@ -29,8 +29,14 @@ from .teams import HARD as HARD_TEAMS, TEAMS
 from .utils import telemetry as tele
 from .utils.paths import FLOORS, HARD_FLOORS, PACK_SECTIONS, PTH, REG
 from .utils.utils import (
+    Action,
+    ClickAction,
     LocateGray,
     SIFTMatcher,
+    apply_bokgak_packs,
+    chain_actions,
+    click,
+    connection,
     dump_template_diag,
     floor_limit,
     format_lvl,
@@ -500,6 +506,40 @@ def _maybe_switch_difficulty(level: int) -> None:
     state.PICK = generate_packs_pr(state.PRIORITY_INPUT)
     state.IGNORE = generate_packs_av(state.AVOID_INPUT)
     state.PICK_ALL = generate_packs_all(state.PRIORITY_INPUT)
+    apply_bokgak_packs()
+
+
+# --------------------------------------------- Spring Cultivation BokGak
+
+_GEAR_POINT = (1812, 70)    # the floor screen's gear: Esc does nothing there
+
+
+def finalize_run() -> None:
+    """End a Spring Cultivation BokGak run after its last floor: forfeit
+    through the gear menu; the end screens (Claim Rewards -> Claim) that
+    follow are handled by dungeon_end() like any finished run."""
+    logging.info("Floor %d done: finalizing the run", state.BOKGAK_LAST_FLOOR)
+    step = {"name": "open menu (gear)"}
+
+    def at(name):
+        return lambda: step.update(name=name)
+    try:
+        chain_actions(click, [
+            at("open menu (gear)"),
+            ClickAction(_GEAR_POINT, ver="forfeit"),
+            lambda: time.sleep(0.4),    # let the menu finish opening
+            at("forfeit"),
+            Action("forfeit", ver="ConfirmInvert"),
+            lambda: time.sleep(0.6),    # let "Quit exploring?" finish opening
+            at("confirm"),
+            Action("ConfirmInvert", ver="connecting"),
+        ])
+    except RuntimeError as exc:
+        logging.warning("BokGak: finalize failed at step '%s': %s",
+                        step["name"], exc)
+        dump_template_diag("bokgak_finalize", "forfeit", "ConfirmInvert")
+        raise
+    connection()
 
 
 # ----------------------------------------------------- pack search window
@@ -915,6 +955,9 @@ def pack() -> bool:
         return False
 
     state.LVL = _read_floor_number(state.LVL)
+    if getattr(state, "BOKGAK", False) and state.LVL > state.BOKGAK_LAST_FLOOR:
+        finalize_run()
+        return True
     _maybe_switch_difficulty(state.LVL)
     stuck = state.PACK_STUCK
     if stuck["level"] != state.LVL:

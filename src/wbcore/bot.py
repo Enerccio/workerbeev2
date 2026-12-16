@@ -851,7 +851,7 @@ def main_loop():
         if p.LIMBUS_NAME not in (win := gui.getActiveWindowTitle()): pause(win)
 
         if p.HARD and now.button("suicide"):
-            if not p.EXTREME:
+            if not (p.EXTREME or p.BOKGAK):  # BokGak runs go on to floor 6
                 win_click(815, 700)
             else:
                 win_click(1117, 700)
@@ -990,6 +990,7 @@ def set_team(team, teams, keywordless):
     p.PICK = generate_packs_pr(p.PRIORITY_INPUT)
     p.IGNORE = generate_packs_av(p.AVOID_INPUT)
     p.PICK_ALL = generate_packs_all(p.PRIORITY_INPUT)
+    apply_bokgak_packs()
 
     logging.info(f'Team: {p.TEAM[0]}')
     
@@ -1002,6 +1003,8 @@ def set_team(team, teams, keywordless):
     else:
         p.KEYWORDLESS = keywordless
     logging.info(f'Difficulty: {difficulty}')
+    if p.BOKGAK:
+        logging.info(f'Mode: Spring Cultivation BokGak (finalize after floor {p.BOKGAK_LAST_FLOOR})')
 
 
 def _logout_windows() -> None:
@@ -1051,6 +1054,7 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
     p.WISHMAKING = settings['wishmaking']
     p.WINRATE = settings['winrate']
     p.EXTREME = settings['infinity']
+    p.BOKGAK = False
     # Skip flags from the UI Behaviour section; default off.
     p.SKIP_RESTSHOP       = bool(settings.get('skip_restshop', False))
     p.SKIP_EGO_CHECK      = bool(settings.get('skip_ego_check', False))
@@ -1186,6 +1190,12 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
             while p.MD_RUNS_DONE < p.MD_RUNS_TARGET:
                 i = p.MD_RUNS_DONE
                 team = next(rotator)
+
+                # BokGak mode replaces infinity for that team (Hard only):
+                # the run ends after floor 6.
+                p.BOKGAK = p.HARD_TARGET and bool(
+                    (settings.get('bokgak') or {}).get(str(team), False))
+                p.EXTREME = settings['infinity'] and not p.BOKGAK
 
                 logging.info(f'Iteration {i}')
                 tele.run(i + 1, p.MD_RUNS_TARGET)

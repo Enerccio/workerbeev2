@@ -2350,7 +2350,7 @@ class _TeamRow(QFrame):
     remove_requested = Signal(str)
 
     def __init__(self, name: str, affinities: list[str],
-                 parent: QWidget | None = None):
+                 parent: QWidget | None = None, bokgak: bool = False):
         super().__init__(parent)
         self.setObjectName("teamRow")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -2382,7 +2382,7 @@ class _TeamRow(QFrame):
             art.setPixmap(pm.scaled(16, 16, Qt.AspectRatioMode.KeepAspectRatio,
                                     Qt.TransformationMode.SmoothTransformation))
             aff.addWidget(art)
-        aff_lbl = QLabel("  ·  ".join(affinities), self)
+        aff_lbl = QLabel("  ·  ".join(affinities + (["BokGak"] if bokgak else [])), self)
         aff_lbl.setObjectName("teamRowAffinities")
         aff.addWidget(aff_lbl)
         aff.addStretch(1)
@@ -2447,6 +2447,18 @@ class TeamEditDialog(QDialog):
             self._aff_chips[kw] = chip
         col.addWidget(flow_host)
 
+        # Spring Cultivation BokGak (Hard MD only): take the BokGak pack on
+        # floor 5, go on to floor 6 for the normal Spring Cultivation, then
+        # forfeit at the floor 7 pack choice and claim the rewards.
+        col.addSpacing(Sizing.SPACE_SM)
+        self._bokgak = Toggle(default=bool(team.get("bokgak", False)), parent=self)
+        bokgak_row = SettingRow("Spring Cultivation BokGak (Hard only)",
+                                self._bokgak, parent=self)
+        bokgak_row.setToolTip(
+            "Hard runs: take Spring Cultivation BokGak on floor 5, continue "
+            "to floor 6 for Spring Cultivation, then forfeit and claim.")
+        col.addWidget(bokgak_row)
+
         col.addStretch(1)
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok
@@ -2468,7 +2480,10 @@ class TeamEditDialog(QDialog):
     def team(self) -> dict:
         affinities = [k for k, c in self._aff_chips.items() if c.isChecked()]
         name = self._name.text().strip() or (affinities[0] if affinities else "Team")
-        return {"name": name, "affinities": affinities}
+        team = {"name": name, "affinities": affinities}
+        if self._bokgak.isChecked():
+            team["bokgak"] = True
+        return team
 
 
 def _pack_search_names_for_floor(floor: int) -> list:
@@ -3806,7 +3821,8 @@ class MirrorDungeonPage(QWidget):
                 w.deleteLater()
         for i, team in enumerate(self._teams):
             row = _TeamRow(team["name"], team.get("affinities", []),
-                           parent=self._team_section)
+                           parent=self._team_section,
+                           bokgak=bool(team.get("bokgak", False)))
             row.edit_requested.connect(
                 lambda _n, idx=i: self._edit_team(idx))
             row.remove_requested.connect(

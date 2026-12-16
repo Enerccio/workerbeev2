@@ -315,6 +315,8 @@ PACKS = {
     'Line5'                       : ((), (5, 15)),
     'HatredandDespair'            : ((3, 4), (3, 4)),
     'TimekillingTimeBokGak'       : ((), (4, 5)),
+    # Before the normal pack: the BokGak banner shares its text, so it must be matched first.
+    'SpringCultivationBokGak'     : ((), (5,)),
     'SpringCultivation'           : ((5,), (5,)),
     'WARPExpressBokGak'           : ((), (4, 5)),
     'TheDuskofAmber'              : ((4, 5), (4, 5)),

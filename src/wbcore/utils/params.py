@@ -53,6 +53,12 @@ PACK_SEARCH_FLOORS = {}
 PACK_STUCK = {"level": None, "fails": 0}
 HARD = False        # current effective difficulty (may change mid-run)
 EXTREME = False
+# Spring Cultivation BokGak mode (Hard MD only, per team): take the BokGak
+# pack on floor 5, continue into floor 6 hoping for the normal Spring
+# Cultivation, then forfeit at the next pack choice and claim the rewards.
+BOKGAK = False
+BOKGAK_FLOORS = {5: "SpringCultivationBokGak", 6: "SpringCultivation"}
+BOKGAK_LAST_FLOOR = 6
 # A floor's Hard switch: starts Normal, switches to HARD_TARGET at
 # HARD_FROM_FLOOR.
 # Ordinary runs use HARD_FROM_FLOOR=1 so HARD == HARD_TARGET.
