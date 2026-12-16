@@ -4,7 +4,8 @@
 Off unless remote_config.json sits in the data folder (see
 remote_config.example.json). The server sees the run state and the events
 below, and can start and stop a Mirror Dungeon session and change its run
-count, also while it runs.
+count, also while it runs. It can also change some Mirror Dungeon settings
+(see _set_settings), as if they were changed on the Mirror Dungeon page.
 
 Remote commands arrive on a background thread; they are re-dispatched to the
 GUI thread through a signal, and the background thread waits for the result.
@@ -21,6 +22,9 @@ from PySide6.QtCore import QObject, QTimer, Signal, Slot
 COMMAND_TIMEOUT = 60
 FOREVER = 9999          # the Mirror Dungeon page's "forever" run count
 STATE_REFRESH_MS = 1000
+TEAM_SLOTS = 7          # the dashboard shows the first 7 rotation teams
+# Settings a running session reads as it goes; the rest apply at the next start.
+LIVE_SETTINGS = {"altf4", "enk_boxes"}
 
 
 def _parse_runs(value):
@@ -157,7 +161,45 @@ class RemoteBridge(QObject):
             self._state = state
 
     def extra_state(self):
-        return {}
+        return {"settings": self.settings_state()}
+
+    def settings_state(self):
+        """The Mirror Dungeon settings the dashboard can change (GUI thread)."""
+        import wbcore.utils.params as p
+        md = self._md_state()
+        running = self.ctrl.is_running()
+        behaviour = md.get("behaviour") or {}
+        hard = md.get("difficulty", "Hard") in ("Hard", "Extreme")
+        teams = []
+        for i, team in enumerate((md.get("teams") or [])[:TEAM_SLOTS]):
+            runnable = self._runnable(team)
+            teams.append({
+                "slot": i,
+                "name": str(team.get("name") or "Team"),
+                # Every listed team is in the rotation; one with no status
+                # keyword is skipped by the run.
+                "active": runnable,
+                "editing": False,
+                "sinners": 1 if runnable else 0,
+                # Arayashu is WorkerBee's SAIKAI custom run, set for the whole run.
+                "arayashu": False,
+                "bokgak": bool(team.get("bokgak", False)),
+            })
+        return {
+            # A run reads these as it goes: while one runs, show what it will do.
+            "altf4": bool(p.ALTF4 if running else behaviour.get("altf4", False)),
+            "enk_boxes": int(p.ENK_BOXES if running else md.get("enk_boxes", 0) or 0),
+            "enk_boxes_used": int(p.ENK_BOXES_USED) if running else 0,
+            "hard": hard,
+            "extreme": md.get("difficulty") == "Extreme",
+            "bokgak_available": True,
+            "teams": teams,
+        }
+
+    @staticmethod
+    def _runnable(team):
+        from .run_config import _STATUS_INDEX
+        return any(a in _STATUS_INDEX for a in team.get("affinities") or [])
 
     def state(self):
         """Called from the sync thread."""
@@ -175,7 +217,8 @@ class RemoteBridge(QObject):
         return job["result"]
 
     def handlers(self):
-        return {"start": self._start, "stop": self._stop, "set_runs": self._set_runs}
+        return {"start": self._start, "stop": self._stop, "set_runs": self._set_runs,
+                "set_settings": self._set_settings}
 
     @Slot(object)
     def _on_dispatch(self, job):
@@ -222,6 +265,78 @@ class RemoteBridge(QObject):
         p.MD_RUNS_TARGET = FOREVER if runs == -1 else runs
         return True, f"runs set to {label} (done so far: {p.MD_RUNS_DONE})"
 
+
+    def _set_settings(self, args):
+        """Change settings as the Mirror Dungeon page would (they are saved
+        there). While a run goes on only Alt+F4 and the box limit can change,
+        and they also change the run in progress."""
+        import wbcore.utils.params as p
+        md = self.co._md
+        running = self.ctrl.is_running()
+        if running and set(args) - LIVE_SETTINGS:
+            return False, "stop the bot first: only Alt+F4 and the box limit can change during a run"
+        done = []
+
+        if "enk_boxes" in args:
+            count = max(0, min(999, int(args["enk_boxes"])))
+            changed = md._enk_boxes.value() != count or (running and p.ENK_BOXES != count)
+            md._enk_boxes.setValue(count)
+            if running:
+                p.ENK_BOXES = count
+            if changed:
+                done.append(f"Enkephalin Boxes per session: {count}" + (" (this run too)" if running else ""))
+
+        if "altf4" in args:
+            value = bool(args["altf4"])
+            toggle = md._behaviour["altf4"]
+            changed = toggle.isChecked() != value or (running and p.ALTF4 != value)
+            toggle.setChecked(value)
+            if running:
+                p.ALTF4 = value     # read when the runs end
+            if changed:
+                done.append(f"Close Limbus when finished {'on' if value else 'off'}"
+                            + (" (this run too)" if running else ""))
+
+        if args.get("extreme"):
+            return False, "Extreme is not available in WorkerBee yet"
+        if "hard" in args:
+            want = "Hard" if args["hard"] else "Normal"
+            if md._difficulty.selected() != want:
+                md._difficulty._buttons[want].click()   # as a click on the page
+                if md._difficulty.selected() != want:
+                    return False, f"the app did not switch to {want}"
+                done.append(f"{want} MD")
+
+        teams = md._teams
+        changed_teams = False
+        for key, changes in sorted((args.get("teams") or {}).items()):
+            i = int(key)
+            if not 0 <= i < min(len(teams), TEAM_SLOTS):
+                return False, f"there is no team {i + 1}"
+            label = f"team {i + 1} ({teams[i].get('name') or 'Team'})"
+            if "active" in changes and bool(changes["active"]) != self._runnable(teams[i]):
+                return False, "WorkerBee runs every listed team: add or remove teams on that PC"
+            if changes.get("arayashu"):
+                return False, ("Arayashu is the SAIKAI custom run in WorkerBee: "
+                               "turn it on in Mirror Dungeon on that PC")
+            if "bokgak" in changes:
+                value = bool(changes["bokgak"])
+                if value and md._difficulty.selected() != "Hard":
+                    return False, "Spring BokGak only exists in Hard mode"
+                if bool(teams[i].get("bokgak", False)) != value:
+                    if value:
+                        teams[i]["bokgak"] = True
+                    else:
+                        teams[i].pop("bokgak", None)
+                    changed_teams = True
+                    done.append(f"{label} Spring BokGak {'on' if value else 'off'}")
+        if changed_teams:
+            md._rebuild_team_rows()
+            md._save_state()
+
+        if not done:
+            return True, "nothing to change"
+        return True, "; ".join(done)
 
 def setup_remote(coordinator):
     """Start remote control if remote_config.json exists. Returns the bridge or None."""

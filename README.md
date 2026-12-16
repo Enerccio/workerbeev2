@@ -67,6 +67,12 @@ you can **start** a Mirror Dungeon session, **stop** it, and **set the number of
 runs**, also while it is running. A remote start goes through the usual
 10-second countdown; the game must be open and its window in front on that PC.
 
+It can also change Mirror Dungeon settings, as if they were changed on the
+Mirror Dungeon page (they are saved there): Normal or Hard, Spring Cultivation
+BokGak per team, Close Limbus when finished and Enkephalin Boxes / session. The
+last two can change during a run and apply to it; the others only while idle.
+Teams, the SAIKAI custom run and everything else stay local.
+
 The client only uses the Python standard library. The protocol is described at
 the top of `src/remote_control.py`, so any server that implements those three
 endpoints works.
