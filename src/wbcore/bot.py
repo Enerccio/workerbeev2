@@ -1155,6 +1155,10 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
     p.WARNING = warning
 
     if count == -1: count = 9999
+    # The run target lives in params so it can be changed while the bot
+    # runs (remote control); MD_RUNS_DONE counts finished iterations.
+    p.MD_RUNS_TARGET = count
+    p.MD_RUNS_DONE = 0
     logging.info('Script started')
     tele.reset()
     tele.phase("Starting")
@@ -1179,11 +1183,12 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
             rotator = cycle(team_keys)
             keywordless = settings['keywordless']
 
-            for i in range(count):
+            while p.MD_RUNS_DONE < p.MD_RUNS_TARGET:
+                i = p.MD_RUNS_DONE
                 team = next(rotator)
 
                 logging.info(f'Iteration {i}')
-                tele.run(i + 1, count)
+                tele.run(i + 1, p.MD_RUNS_TARGET)
                 tele.phase("Mirror Dungeon")
                 # Reset per-run counters so the dungeon_end recap reflects THIS run.
                 p.RUN_START_TIME = time.time()
@@ -1243,6 +1248,7 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
                                 "reached, moving to the next run.",
                                 defeats, cap)
                             break
+                p.MD_RUNS_DONE += 1
 
             if p.ALTF4:
                 close_limbus()

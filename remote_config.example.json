@@ -1,0 +1,8 @@
+{
+    "server_url": "https://your-server:8443",
+    "token": "paste the token from the server's config.json",
+    "agent_name": "Gaming PC",
+    "ca_file": "server-cert.pem",
+    "verify_tls": true,
+    "send_log_lines": true
+}

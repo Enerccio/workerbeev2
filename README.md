@@ -45,6 +45,32 @@ pyinstaller WorkerBee_v2.spec
 
 The build drops at `dist/WorkerBee_v2/`.
 
+## Remote control (optional)
+
+WorkerBee can report its progress to a server you host and take a few commands
+from it, so you can check on runs from another device. It is off unless a
+`remote_config.json` file sits in the data folder (`%LOCALAPPDATA%\WorkerBee\`
+for the released build, the repository root when run from source); copy
+`remote_config.example.json` to start:
+
+| Key | Meaning |
+|-----|---------|
+| `server_url` | `https://` address of the server |
+| `token` | One of the tokens from the server's config |
+| `agent_name` | How this PC is shown on the server (default: computer name) |
+| `ca_file` | The server's certificate, when it is self-signed (path relative to the config file). Leave empty for a certificate from a public CA |
+| `verify_tls` | Keep `true`. `false` turns off certificate checks and is for testing only |
+| `send_log_lines` | Also send every log line, not only run events |
+
+The PC connects out to the server, so it needs no open ports. From the server
+you can **start** a Mirror Dungeon session, **stop** it, and **set the number of
+runs**, also while it is running. A remote start goes through the usual
+10-second countdown; the game must be open and its window in front on that PC.
+
+The client only uses the Python standard library. The protocol is described at
+the top of `src/remote_control.py`, so any server that implements those three
+endpoints works.
+
 ## Attribution
 
 The automation backend is derived from **[Charge-Grinder](https://github.com/Walpth/Charge-Grinder)**

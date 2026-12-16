@@ -157,6 +157,10 @@ class RunCoordinator(QObject):
         # Discord bot needs (it owns the config UI but not the controls).
         self._wire_discord()
 
+        # Optional self-hosted remote control (remote_config.json).
+        from .remote import setup_remote
+        self._remote = setup_remote(self)
+
     # --- starting ---------------------------------------------------
     def _inject_global_settings(self, settings: dict) -> None:
         """Fold Settings-page globals (mouse speed, movement profile, rhythm,

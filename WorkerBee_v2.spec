@@ -68,6 +68,8 @@ hiddenimports = [
     "discord.ext",
     "discord.ext.commands",
     "aiohttp",
+    # Optional remote control client (imported lazily).
+    "remote_control",
     # opencv + mss for the capture path.
     "cv2",
     "mss",

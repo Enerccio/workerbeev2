@@ -190,6 +190,9 @@ SCREEN = None
 pause_event = threading.Event()
 stop_event = threading.Event()
 
+MD_RUNS_TARGET = 0 # Mirror Dungeon runs to do; can change while running
+MD_RUNS_DONE = 0
+
 LVL = 1
 SUPER = "shop"  # Hard MD
 DEAD = 0

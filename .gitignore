@@ -31,6 +31,8 @@ game.log
 config/v2_ui.json
 config/v2_stats.json
 config/macro_state_*.png
+remote_config.json
+server-cert.pem
 
 # Local-only tooling output
 preview_skill_replace.png
