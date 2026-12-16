@@ -14,3 +14,12 @@ License v3.
 
 WorkerBee as a whole is distributed under GPL v3 as a consequence of
 incorporating these files.
+
+## Pico bridge
+
+`bridge.dll` in this fork is the Pico input bridge build instead of the
+G Hub one: a Raspberry Pi Pico acts as a real USB keyboard and mouse, and
+the DLL talks to it over USB serial. It keeps the same `electric_sheep_*`
+exports, so `bridge.py` is unchanged, and it needs no Logitech G Hub
+(the G Hub warnings only show when the bridge fails to open). Source and
+Pico firmware: the `bridge` project (`dll/bridge.c`, `pico/`).
