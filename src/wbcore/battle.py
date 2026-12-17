@@ -79,9 +79,24 @@ def check_selection(button="winrate_on", st_clicks=3):
     time.sleep(0.5)
     wait_while_condition(lambda: not loc.button(button, "winrate", wait=0.5, method=cv2.TM_SQDIFF_NORMED), lambda: gui.press("p"))
 
+def _ryoshu_only(coords_x, ryoshu_xs):
+    """The losing slots that are Ryoshu's (within half a slot of one of hers)."""
+    return [x for x in coords_x
+            if any(abs(x - rx) <= _SAIKAI_SLOT_PITCH // 2 for rx in ryoshu_xs)]
+
+
 def select_ego():
     loc.button("winrate_on", "winrate", wait=1, method=cv2.TM_SQDIFF_NORMED)
-    coords_x = get_lowskill()
+    lowskill = get_lowskill
+    if p.RUN_SCRIPT == "saikai_ryoshu" and p.HARD:
+        # Hard SAIKAI: everyone but Ryoshu is there to die (executed or
+        # killed, it is the same to her), so only her clashes are won.
+        ryoshu_xs = [x for x, _y in _ryoshu_slot_centers()]
+        if not ryoshu_xs:
+            logging.info("SAIKAI: Ryoshu not seen - no E.G.O this turn.")
+            return
+        lowskill = lambda: _ryoshu_only(get_lowskill(), ryoshu_xs)
+    coords_x = lowskill()
     if not coords_x: return
 
     # try zayin
@@ -89,7 +104,7 @@ def select_ego():
         win_moveTo(x, 990)
         ego_click(best1)
     check_selection()
-    coords_x = get_lowskill()
+    coords_x = lowskill()
     if len(coords_x) < 3:
         for x in coords_x: win_click(x, 990)
         return
@@ -99,14 +114,14 @@ def select_ego():
         time.sleep(0.1)
         ego_click(best2)
     check_selection()
-    coords_x = get_lowskill()
+    coords_x = lowskill()
     if len(coords_x) < 3:
         for x in coords_x: win_click(x, 990)
         return
 
     # last resort: go for damage
     check_selection("damage_on", st_clicks=1)
-    coords_x = get_lowskill()
+    coords_x = lowskill()
     for x in coords_x: win_click(x, 990)
 
 
