@@ -3759,8 +3759,8 @@ class MirrorDungeonPage(QWidget):
             if want != self._market_slot:
                 self._stash_floor_views()
                 self._market_slot = want
-                if want == "saikai" and self._market_slots.get("saikai") is None:
-                    self._market_slots["saikai"] = self._saikai_market_seed()
+                if want == "saikai":
+                    self._seed_saikai_slot()
                 if want == "hollow":
                     self._seed_hollow_slot()
                 self._load_floor_views()
@@ -4069,8 +4069,8 @@ class MirrorDungeonPage(QWidget):
                     SAIKAI_LABEL if saikai else HOLLOW_LABEL if hollow
                     else None)
                 self._market_floors = _clean_market_floors(s.get("market_floors"))
-                if self._market_slot == "saikai" and self._market_slots["saikai"] is None:
-                    self._market_slots["saikai"] = self._saikai_market_seed()
+                if self._market_slot == "saikai":
+                    self._seed_saikai_slot()
                 if self._market_slot == "hollow":
                     self._seed_hollow_slot()
                 self._load_floor_views()
@@ -4656,6 +4656,13 @@ class MirrorDungeonPage(QWidget):
     def _saikai_market_seed() -> dict:
         from wbcore.market_catalog import SAIKAI_MARKET_TAGS
         return {k: list(v) for k, v in SAIKAI_MARKET_TAGS.items()}
+
+    def _seed_saikai_slot(self):
+        """SAIKAI's slot while it holds no tag at all (never saved, or saved
+        empty while the gift catalog was missing): the sheet's plan. An
+        empty plan would leave every shop untouched."""
+        if not any((self._market_slots.get("saikai") or {}).values()):
+            self._market_slots["saikai"] = self._saikai_market_seed()
 
     def _seed_hollow_slot(self):
         """Hollow's slot while it holds no fuse, keep or uptie tag (never

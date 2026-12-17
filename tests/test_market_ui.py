@@ -174,6 +174,22 @@ def test_saikai_preset_shape():
         assert cat[name].get("sell_path"), name
 
 
+def test_saikai_empty_saved_plan_is_reseeded(page):
+    """A SAIKAI plan saved with no tag (the catalog was missing) leaves every
+    shop untouched: it gets the sheet's plan again."""
+    from gui_v2.mirror_dungeon_page import SAIKAI_LABEL
+    from wbcore.market_catalog import SAIKAI_MARKET_FUSE
+    if "Clear Mirror, Calm Water" not in page._market_gallery._tiles:
+        pytest.skip("market catalog unavailable")
+    page._market_slots["saikai"] = {k: [] for k in (
+        "keep_fuse", "keep_sell", "sell", "buy", "fuse", "enhance1", "enhance2")}
+    page._custom_strategy.set_selected(SAIKAI_LABEL)
+    page._custom_run.setChecked(True)
+    page._sync_run()
+    assert page._market_slot == "saikai"
+    assert sorted(page._market_gallery.config()["fuse"]) == sorted(SAIKAI_MARKET_FUSE)
+
+
 def test_saikai_market_slot_swap(page):
     from gui_v2.mirror_dungeon_page import SAIKAI_LABEL
     g = page._market_gallery
@@ -197,8 +213,9 @@ def test_saikai_market_slot_swap(page):
     page._sync_run()
     assert page._market_slot == "saikai"
     cfg = g.config()
-    assert cfg["fuse"] == ["Clear Mirror, Calm Water", "Sundered Memory"]
-    assert len(cfg["keep_fuse"]) == 7
+    from wbcore.market_catalog import SAIKAI_MARKET_FUSE, SAIKAI_MARKET_KEEP
+    assert sorted(cfg["fuse"]) == sorted(SAIKAI_MARKET_FUSE)
+    assert sorted(cfg["keep_fuse"]) == sorted(SAIKAI_MARKET_KEEP)
     assert other not in cfg["sell"]
 
     # Fully configurable: untag a preset gift, tag another one.
