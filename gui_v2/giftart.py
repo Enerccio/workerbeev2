@@ -149,10 +149,15 @@ _PACK_DIR = os.path.join(
     "ImageAssets", "packart")
 
 
+# Pack keys with no card of their own, shown with the pack they are a variant of.
+_PACK_ART_ALIAS = {"SpringCultivationBokGak": "SpringCultivation"}
+
+
 def pack_icon(key: str) -> str:
     """The in-game theme-pack card for a Mirror Dungeon pack key (200 px
     wide), or ""."""
-    p = os.path.join(_PACK_DIR, str(key) + ".jpg")
+    key = _PACK_ART_ALIAS.get(str(key), str(key))
+    p = os.path.join(_PACK_DIR, key + ".jpg")
     return p if os.path.isfile(p) else ""
 
 
