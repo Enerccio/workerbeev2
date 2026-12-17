@@ -563,6 +563,18 @@ def _ryoshu_slot_centers(max_extra=6):
     return centers
 
 
+def saikai_dodge_column(columns, top_s3, bottom_s3):
+    """The one column of Ryoshu's that dodges this turn (only her first dodge
+    executes an ally): the first without S3, else the first whose S3 is the
+    bottom skill (the evade lands on the bottom slot, so a top-selected column
+    would attack instead), else None."""
+    cols = sorted(columns)
+    for c in cols:
+        if c not in top_s3 and c not in bottom_s3:
+            return c
+    return next((c for c in cols if c in bottom_s3), None)
+
+
 def evade_all_ryoshu_slots(slots=None, settle=0.35):
     """Click each Ryoshu slot exactly once (twice cycles the evade back off)."""
     if slots is None:
@@ -640,14 +652,13 @@ def fight(lux=False):
                     # have been masked by a cursor on a skill (missing the top S3).
                     background = screenshot(region=(round(gear_start[0] + 100), 775,
                                                     round(gear_end[0] - gear_start[0] - 200), 10))
-                    # Kill phase (allies still up): battle 1 turns 1-2 evade
-                    # EVERY slot (no S3), then force S3 on her columns (top
-                    # chip / bottom gem) and evade the rest, so her AoE cuts
-                    # the House of Spiders allies down (+10 sanity each). An
+                    # Kill phase (allies still up): her first dodge in a turn
+                    # executes an ally, later ones do nothing. So one of her
+                    # slots dodges and the others attack: S3 where she has it
+                    # (top chip / bottom gem), else the bottom skill. An
                     # evaded column MUST have its BOTTOM skill selected in the
                     # chain - the card click puts the evade on the bottom
                     # slot, so a top-selected column would attack instead.
-                    evade_all_now = (p.SAIKAI_BATTLE <= 1 and saikai_turn <= 2)
                     evade_slots = slots
                     force_offsets = {}
                     if slots:
@@ -655,11 +666,9 @@ def fight(lux=False):
                         ryoshu_cols = {}
                         for c in slots:
                             ryoshu_cols[_slot_to_column(c[0], gear_start, skill_num)] = c
-                        top_s3 = set()
-                        if not evade_all_now:
-                            top_s3 = {col for col in
-                                      _ryoshu_top_s3_columns(background, gear_start, skill_num)
-                                      if col in ryoshu_cols}
+                        top_s3 = {col for col in
+                                  _ryoshu_top_s3_columns(background, gear_start, skill_num)
+                                  if col in ryoshu_cols}
                         for col in ryoshu_cols:
                             force_offsets[col] = (_SAIKAI_S3_UPPER_OFF if col in top_s3
                                                   else _SAIKAI_S3_BOTTOM_OFF)
@@ -667,15 +676,14 @@ def fight(lux=False):
                               force_offsets=force_offsets)
                         time.sleep(0.35)
                         # No park: cursor sits below the gem read band post-chain.
-                        bottom_s3 = set()
-                        if not evade_all_now:
-                            bottom_s3 = _ryoshu_bottom_s3_columns(ryoshu_cols, top_s3)
-                        attack_cols = top_s3 | bottom_s3
-                        evade_slots = [ryoshu_cols[col] for col in sorted(ryoshu_cols)
-                                       if col not in attack_cols]
+                        bottom_s3 = _ryoshu_bottom_s3_columns(ryoshu_cols, top_s3)
+                        dodge = (None if all_down else
+                                 saikai_dodge_column(ryoshu_cols, top_s3, bottom_s3))
+                        evade_slots = [ryoshu_cols[dodge]] if dodge is not None else []
                         for col in sorted(ryoshu_cols):
-                            kind = ("top S3" if col in top_s3 else
-                                    "bottom S3" if col in bottom_s3 else "evade")
+                            kind = ("evade" if col == dodge else
+                                    "top S3" if col in top_s3 else
+                                    "bottom S3" if col in bottom_s3 else "skill")
                             logging.info("SAIKAI: col %d -> %s.", col, kind)
                     else:
                         chain(gear_start, gear_end, background, execute=False,
@@ -692,7 +700,7 @@ def fight(lux=False):
                         if not evaded:
                             logging.warning("SAIKAI: Ryoshu evade failed.")
                     else:
-                        logging.info("SAIKAI: every one of her slots has S3 - all attacking.")
+                        logging.info("SAIKAI: no dodge this turn - all her slots attack.")
                     logging.info("SAIKAI: turn %d done - pressing Enter to execute.", saikai_turn)
                     gui.press("enter", 1, 0.1)
                     time.sleep(1)
