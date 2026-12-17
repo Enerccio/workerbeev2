@@ -1043,7 +1043,10 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
     # DEPLOYED - 1 allies are down. NOT clamped to a per-battle cap - benched
     # spiders deploy into later battles as earlier ones die, and every one of
     # them has to go.
-    p.SAIKAI_DEPLOYED = min(len((teams.get(0) or {}).get("sinners") or []) or 7, 12)
+    # The sinners added only to be killed by the enemies do not count.
+    team0 = teams.get(0) or {}
+    p.SAIKAI_DEPLOYED = min(int(team0.get("saikai_core") or 0)
+                            or len(team0.get("sinners") or []) or 7, 12)
     p.HOLLOW_HEAL = str(settings.get('hollow_heal', '') or '')
     p.HOLLOW_FALLBACK = [str(n) for n in (settings.get('hollow_fallback') or [])]
     p.STARTER_GIFT = str(settings.get('starter_gift') or '')

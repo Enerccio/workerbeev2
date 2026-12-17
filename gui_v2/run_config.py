@@ -67,6 +67,12 @@ _SAIKAI_BUFF = [1, 0, 1, 1, 0, 0, 0, 0, 0, 0]
 # Sinner order (indices into the bot's SINNERS): Ryoshu, Sinclair, Hong Lu,
 # Faust, Ishmael, Don Quixote, Yi Sang.
 _SAIKAI_SINNERS = [3, 9, 5, 1, 7, 2, 0]
+# Sinners with no House of Spiders ID: Ryoshu's dodge cannot execute them, so
+# they go in after her squad, come in as backups as her allies are executed and
+# attack until the enemies kill them. Gregor and Meursault only on a run that
+# is Hard from floor 1.
+_SAIKAI_FODDER = ["Ishmael", "Faust", "Heathcliff"]
+_SAIKAI_HARD_FODDER = ["Gregor", "Meursault"]
 # Provisional primary affinity. Drives in-game team selection (by keyword
 # image) and the early gift pool; the run leans on Poise before its Slash T4
 # phase. Revisit once tested in-game.
@@ -231,6 +237,12 @@ def _build_saikai_run(md_state: dict):
     user_order_idx = [_SINNER_INDEX[n] for n in order_names
                       if n in _SINNER_INDEX]
     sinners = user_order_idx or list(_SAIKAI_SINNERS)
+    core = len(sinners)          # Ryoshu and the allies her dodge executes
+    fodder = list(_SAIKAI_FODDER)
+    if settings["hard_from_floor"] == 1:
+        fodder += _SAIKAI_HARD_FODDER
+    sinners = sinners + [_SINNER_INDEX[n] for n in fodder
+                         if _SINNER_INDEX[n] not in sinners]
     # SAIKAI "Swap exclusion": sinners to keep OUT of the max-energy squad swap
     # (only acts when the "Swap for max energy" toggle is on).
     swap_exclude = [_SINNER_INDEX[n] for n in (md_state.get("saikai_exclude")
@@ -250,6 +262,7 @@ def _build_saikai_run(md_state: dict):
         "affinity_idx": 0,
         "duplicates": False,
         "sinners": sinners,
+        "saikai_core": core,
         "swap_exclude": swap_exclude,
         "priority": _scripted_priority_with_user(_SAIKAI_PRIORITY, md_state),
         "avoid": _scripted_avoid_with_user(_SAIKAI_AVOID, _SAIKAI_PRIORITY,
