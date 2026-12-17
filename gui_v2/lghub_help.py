@@ -84,10 +84,17 @@ def diagnose() -> dict:
     as long as open() does, so never call it on the GUI thread."""
     check = _lghub_check()
     error, diag, b = "", "", None
+    # A bridge on a serial device (the Pico bridge) holds its port for itself
+    # alone: test with the one a run already has open, and never keep a
+    # second one, or the run's own open() finds the port taken.
+    shared = _open_run_bridge()
     try:
-        from bridge.bridge import Bridge
-        b = Bridge(auto_open=False)
-        b.open()
+        if shared is not None:
+            b = shared
+        else:
+            from bridge.bridge import Bridge
+            b = Bridge(auto_open=False)
+            b.open()
     except Exception as exc:
         error = f"{type(exc).__name__}: {exc}"
     try:
@@ -95,10 +102,34 @@ def diagnose() -> dict:
     except Exception:
         diag = ""
     try:
-        return check.collect(error, diag)
+        report = check.collect(error, diag)
+        if not error and b is not None and report.get("bridge", {}).get("is_open") is None:
+            # The bridge opened but says nothing about G Hub (the Pico bridge
+            # has no diagnose text): it is connected all the same.
+            report["bridge"]["is_open"] = "true"
+        return report
     except Exception as exc:
         logging.warning("LGHub diagnosis failed: %s", exc)
         return {}
+    finally:
+        if b is not None and b is not shared:
+            try:
+                b.close()
+            except Exception:
+                pass
+
+
+def _open_run_bridge():
+    """The bridge the input backend already has open, or None."""
+    try:
+        from wbcore.utils import os_windows_backend as backend
+    except Exception:
+        return None
+    b = getattr(backend, "_bridge", None)
+    try:
+        return b if b is not None and b.is_open() else None
+    except Exception:
+        return None
 
 
 class DiagnoseWorker(QObject):
