@@ -624,8 +624,8 @@ def fight(lux=False):
                     saikai_turn += 1
                     s3_only = bool(getattr(p, "SAIKAI_S3_ONLY", False))
                     deployed = int(getattr(p, "SAIKAI_DEPLOYED", 7) or 7)
-                    if (not s3_only and
-                            int(getattr(p, "DEAD", 0) or 0) >= max(1, deployed - 1)):
+                    all_down = int(getattr(p, "DEAD", 0) or 0) >= max(1, deployed - 1)
+                    if not s3_only and all_down:
                         # Solo: every House of Spiders ally is down (p.DEAD,
                         # refreshed on the move screen before this battle), so
                         # the kill phase is over - plain winrate from here.
@@ -681,6 +681,12 @@ def fight(lux=False):
                         chain(gear_start, gear_end, background, execute=False,
                               force_offsets=force_offsets)
                     time.sleep(0.3)
+                    if all_down and evade_slots:
+                        # S3-only: her allies are all down, nobody is left
+                        # for the dodge to execute.
+                        logging.info("SAIKAI: %d/%d allies down - no dodge.",
+                                     p.DEAD, deployed - 1)
+                        evade_slots = []
                     if evade_slots:
                         evaded = evade_all_ryoshu_slots(evade_slots)
                         if not evaded:

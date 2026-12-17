@@ -237,12 +237,14 @@ def _build_saikai_run(md_state: dict):
     user_order_idx = [_SINNER_INDEX[n] for n in order_names
                       if n in _SINNER_INDEX]
     sinners = user_order_idx or list(_SAIKAI_SINNERS)
-    core = len(sinners)          # Ryoshu and the allies her dodge executes
-    fodder = list(_SAIKAI_FODDER)
-    if settings["hard_from_floor"] == 1:
-        fodder += _SAIKAI_HARD_FODDER
-    sinners = sinners + [_SINNER_INDEX[n] for n in fodder
+    sinners = sinners + [_SINNER_INDEX[n] for n in _SAIKAI_FODDER
                          if _SINNER_INDEX[n] not in sinners]
+    # Ryoshu dodges until all of these but her are down; Gregor and Meursault
+    # are left out of that count.
+    core = len(sinners)
+    if settings["hard_from_floor"] == 1:
+        sinners = sinners + [_SINNER_INDEX[n] for n in _SAIKAI_HARD_FODDER
+                             if _SINNER_INDEX[n] not in sinners]
     # SAIKAI "Swap exclusion": sinners to keep OUT of the max-energy squad swap
     # (only acts when the "Swap for max energy" toggle is on).
     swap_exclude = [_SINNER_INDEX[n] for n in (md_state.get("saikai_exclude")

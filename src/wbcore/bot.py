@@ -1043,7 +1043,8 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
     # DEPLOYED - 1 allies are down. NOT clamped to a per-battle cap - benched
     # spiders deploy into later battles as earlier ones die, and every one of
     # them has to go.
-    # The sinners added only to be killed by the enemies do not count.
+    # Ryoshu dodges until all of these but her are down (Gregor and Meursault,
+    # on a full Hard run, are not counted).
     team0 = teams.get(0) or {}
     p.SAIKAI_DEPLOYED = min(int(team0.get("saikai_core") or 0)
                             or len(team0.get("sinners") or []) or 7, 12)
