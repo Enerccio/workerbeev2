@@ -30,8 +30,10 @@ game.log
 *.log
 config/v2_ui.json
 config/v2_stats.json
+config/schemacraft_progress.json
 config/macro_state_*.png
 remote_config.json
+control.txt
 server-cert.pem
 
 # Local-only tooling output

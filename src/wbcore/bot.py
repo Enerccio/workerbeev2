@@ -1186,6 +1186,11 @@ def execute_me(count, count_exp, count_thd, teams, settings, hard, app, warning)
         gui.set_window()
         p.DIAG_DONE = set()
         envcheck.run_start_check()
+        if p.RUN_SCRIPT == "schemacraft":
+            from .schemacraft import grind_schemacraft
+            grind_schemacraft(count, bool(settings.get("schemacraft_weekly", True)),
+                              int(settings.get("schemacraft_boss", 0)))
+
         lux_keys = [key for key in teams.keys() if key >= 7]
         team_keys = [key for key in teams.keys() if key < 7]
 

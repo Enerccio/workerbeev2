@@ -16,6 +16,7 @@ BONUS_ONE = False
 RESTART = True
 ALTF4 = False
 ALTF4_lux = False
+KEEP_GAME_OPEN = False      # runs started by --local-control
 NETZACH = False
 SKIP = True
 WINRATE = False

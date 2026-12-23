@@ -20,7 +20,7 @@ from .automation_controller import AutomationController
 from .dialogs import show_advisory, show_notice
 from .resolution_help import show_resolution_help
 from .overlay import RunOverlay
-from .run_config import build_md_run, build_lux_run
+from .run_config import build_md_run, build_lux_run, build_schemacraft_run
 from .settings import load_section
 
 _HOOK_HANDLES: list = []
@@ -81,6 +81,7 @@ class RunCoordinator(QObject):
 
         self._md = main_ui.page("mirror_dungeon")
         self._lux = main_ui.page("luxcavation")
+        self._schemacraft = main_ui.page("schemacraft")
         self._settings = main_ui.page("settings")
         self._scheduler = main_ui.page("scheduler")
 
@@ -125,6 +126,10 @@ class RunCoordinator(QObject):
                     lambda: self._start_lux("thread"), self._lux,
                     "thread"))
             self._lux.stop_requested.connect(self._stop)
+        if self._schemacraft is not None:
+            self._schemacraft.start_requested.connect(
+                lambda: self._arm_button_start(
+                    self._start_schemacraft, self._schemacraft, "schemacraft"))
         if self._scheduler is not None:
             self._scheduler.run_requested.connect(self._scheduler_start)
             self._scheduler.stop_requested.connect(self._scheduler_stop)
@@ -160,6 +165,9 @@ class RunCoordinator(QObject):
         # Optional self-hosted remote control (remote_config.json).
         from .remote import setup_remote
         self._remote = setup_remote(self)
+        # Start and stop from a script on this PC (--local-control only).
+        from .local_control import setup_local_control
+        self._local_control = setup_local_control(self)
 
     # --- starting ---------------------------------------------------
     def _inject_global_settings(self, settings: dict) -> None:
@@ -234,6 +242,21 @@ class RunCoordinator(QObject):
         self._controller.start_run(teams=teams, settings=settings, hard=hard,
                                    count=0, count_exp=ce, count_thd=ct)
 
+    def _start_schemacraft(self):
+        if self._controller.is_running() or self._schemacraft is None:
+            return
+        try:
+            count, teams, settings, hard = build_schemacraft_run(
+                self._schemacraft.state(), self._md.state())
+        except Exception as exc:
+            self._on_warning(f"Could not build Schemacraft run: {exc}")
+            return
+        self._inject_global_settings(settings)
+        self._run_label = ""
+        logging.info("Schemacraft run requested (%s run(s))", count)
+        self._controller.start_run(teams=teams, settings=settings, hard=hard,
+                                   count=count)
+
     def _stop(self):
         if self._countdown_timer.isActive():
             self._cancel_countdown()
@@ -298,6 +321,10 @@ class RunCoordinator(QObject):
                 md = self._md_state()
                 build_md_run(md, sinners, excl)
                 summary = run_summary.md_start(md, app)
+            elif kind == "schemacraft":
+                state = self._schemacraft.state()
+                build_schemacraft_run(state, self._md.state())
+                summary = run_summary.schemacraft_start(state, app)
             else:
                 lux = self._lux.state()
                 build_lux_run(kind, lux, self._md.state(), sinners)
@@ -643,7 +670,7 @@ class RunCoordinator(QObject):
         self._run_start_ts = time.time()
         self._play_alert("on")
         self._overlay_run(True)
-        for page in (self._md, self._lux):
+        for page in (self._md, self._lux, self._schemacraft):
             if page is not None and hasattr(page, "set_running"):
                 page.set_running(True)
 
@@ -652,7 +679,7 @@ class RunCoordinator(QObject):
         self._runlog.end()
         self._play_alert("off")
         self._overlay_run(False)
-        for page in (self._md, self._lux):
+        for page in (self._md, self._lux, self._schemacraft):
             if page is not None and hasattr(page, "set_running"):
                 page.set_running(False)
         # Snapshot final live state for the post-stop Discord ping, then

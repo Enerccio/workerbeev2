@@ -365,8 +365,24 @@ def lux_summary(mode: str, lux: dict, app: dict | None = None) -> list:
     return sections
 
 
+def schemacraft_start(state: dict, app: dict | None = None) -> dict:
+    """Everything the start overlay shows for a Schemacraft run."""
+    sections = [("RUN", [
+        ("Runs", str(int(state.get("runs", 1) or 1))),
+        ("Team", "Randomized (+40% pass EXP)"),
+        ("Weekly limit", "Stop there" if state.get("weekly_stop", True)
+         else "Keep going")])]
+    if app:
+        sections.append(("INPUT", [("Mouse", "%d%% speed, %s profile" % (
+            int(app.get("mouse_speed", 100) or 100),
+            app.get("macro_profile", "Safe")))]))
+    return {"title": run_title("schemacraft"), "subtitle": "",
+            "sections": sections, "gifts": []}
+
+
 def run_title(kind: str) -> str:
     from . import seasonal
     return seasonal.title(
         {"md": "Mirror Dungeon", "exp": "EXP Luxcavation",
-         "thread": "Thread Luxcavation"}.get(kind, "Run"))
+         "thread": "Thread Luxcavation",
+         "schemacraft": "Schemacraft"}.get(kind, "Run"))

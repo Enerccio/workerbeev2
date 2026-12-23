@@ -760,3 +760,15 @@ def build_lux_run(mode: str, lux_state: dict, md_state: dict, sinner_sel: dict):
 
     hard = False
     return count_exp, count_thd, teams, settings, hard
+
+
+def build_schemacraft_run(state: dict, md_state: dict):
+    """Return (count, teams, settings, hard) for a Schemacraft run. The game
+    gives it its own team, so there is none here; the shared settings come
+    from the MD state."""
+    settings = build_settings(md_state)
+    settings["run_script"] = "schemacraft"
+    settings["schemacraft_weekly"] = bool(state.get("weekly_stop", True))
+    boss = state.get("final_boss", 0)
+    settings["schemacraft_boss"] = boss if boss in (1, 2, 3) else 0
+    return int(state.get("runs", 1) or 1), {}, settings, False
