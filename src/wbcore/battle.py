@@ -519,7 +519,8 @@ def chain(gear_start, gear_end, background, execute=True, force_low_x=None,
 # Band holding Ryoshu's clickable skill slots (bottom slot row ONLY). Must NOT
 # reach into the skill-chain icon row above, where her selected-skill icon also
 # shows her face - including it makes the evade loop click a phantom slot.
-_SAIKAI_EVADE_BAND = (235, 940, 1115, 140)   # x 235-1350, y 940-1080
+# In a chain turn the band ends where the chain does (see _ryoshu_slot_centers).
+_SAIKAI_EVADE_BAND = (235, 940, 1565, 140)   # x 235-1800, y 940-1080
 
 # Centre-to-centre distance between adjacent slots; her slots are consecutive.
 _SAIKAI_SLOT_PITCH = 125
@@ -544,16 +545,20 @@ def _find_ryoshu(region, conf):
     return _find2(PTH["ryoshu"], region, conf) if "ryoshu" in PTH else None
 
 
-def _ryoshu_slot_centers(max_extra=6):
+def _ryoshu_slot_centers(max_extra=6, right=None):
     """Ryoshu's slot centres: portrait (leftmost) plus each consecutive evade
-    swirl to its right, stopping at the first non-swirl."""
+    swirl to its right, stopping at the first non-swirl. `right` is the x where
+    the slots end (the chain's end gear), so nothing beyond is searched."""
     if "ryoshu" not in PTH:
         return []
-    portrait = _find_ryoshu(_SAIKAI_EVADE_BAND, _SAIKAI_PORTRAIT_CONF)
-    if not portrait:
-        logging.warning("SAIKAI: Ryoshu portrait not found in %s.", _SAIKAI_EVADE_BAND)
-        return []
     bx, by, bw, bh = _SAIKAI_EVADE_BAND
+    if right is not None:
+        bw = min(bw, max(int(right), 1350) - bx)
+    band = (bx, by, bw, bh)
+    portrait = _find_ryoshu(band, _SAIKAI_PORTRAIT_CONF)
+    if not portrait:
+        logging.warning("SAIKAI: Ryoshu portrait not found in %s.", band)
+        return []
     pitch = _SAIKAI_SLOT_PITCH
     half = pitch // 2
     px, py = gui.center(portrait)
@@ -588,6 +593,15 @@ def saikai_dodge_column(columns, top_s3, bottom_s3):
         if c not in top_s3 and c not in bottom_s3:
             return c
     return next((c for c in cols if c in bottom_s3), None)
+
+
+def saikai_free_dodge_slot(columns, top_s3):
+    """top_s3 without her first column when every column of hers has S3 on top:
+    that one takes its bottom skill instead, so that it can dodge. Otherwise
+    the turn would pass with no ally executed."""
+    if columns and set(columns) <= set(top_s3):
+        return set(top_s3) - {min(columns)}
+    return set(top_s3)
 
 
 def evade_all_ryoshu_slots(slots=None, settle=0.35):
@@ -662,7 +676,7 @@ def fight(lux=False):
                     # Park the mouse off the slot row (cursor tooltips break detection).
                     win_moveTo(960, 160)
                     time.sleep(0.2)
-                    slots = _ryoshu_slot_centers()
+                    slots = _ryoshu_slot_centers(right=gear_end[0] + 30)
                     # Re-read the chip strip post-park; the earlier capture could
                     # have been masked by a cursor on a skill (missing the top S3).
                     background = screenshot(region=(round(gear_start[0] + 100), 775,
@@ -684,6 +698,13 @@ def fight(lux=False):
                         top_s3 = {col for col in
                                   _ryoshu_top_s3_columns(background, gear_start, skill_num)
                                   if col in ryoshu_cols}
+                        if not all_down:
+                            freed = top_s3 - saikai_free_dodge_slot(ryoshu_cols, top_s3)
+                            if freed:
+                                logging.info("SAIKAI: S3 is on top in all her slots - "
+                                             "col %d takes its bottom skill to dodge.",
+                                             min(freed))
+                                top_s3 -= freed
                         for col in ryoshu_cols:
                             force_offsets[col] = (_SAIKAI_S3_UPPER_OFF if col in top_s3
                                                   else _SAIKAI_S3_BOTTOM_OFF)
