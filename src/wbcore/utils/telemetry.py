@@ -95,12 +95,13 @@ def target(x, y, path=None):
     _emit({"kind": "target", "x": float(x), "y": float(y), "path": pts})
 
 
-def run_result(completed, duration=0.0, team="", mode="mirror"):
-    """Run finished (True=won, False=lost). Always emitted so stats record
-    even with overlay off."""
+def run_result(completed, duration=0.0, team="", mode="mirror", forfeited=0):
+    """Run finished (True=won, False=lost); `forfeited` is the floor it was
+    given up on as set. Always emitted so stats record even with overlay
+    off."""
     _emit({"kind": "run_result", "completed": bool(completed),
            "duration": float(duration), "team": str(team or ""),
-           "mode": str(mode or "mirror")})
+           "mode": str(mode or "mirror"), "forfeited": int(forfeited or 0)})
 
 
 def floor(level, pack):
@@ -130,3 +131,22 @@ def late_gifts(items, at):
 def reset():
     """Clear transient overlay state at run start/end."""
     _emit({"kind": "reset"})
+
+
+def schema(**values):
+    """How the open Schemacraft run stands, whenever something of it changes
+    (a missing key: not known): s of the 5 Schemas, power, need, level,
+    rolls ("3+1"), fights, lost, retries, team, doing, sec."""
+    _emit(dict(values, kind="schema"))
+
+
+def schema_pass(**values):
+    """The pass and the week as the lobby or the result page shows them:
+    lv, have, need, week, of (None: not readable just now)."""
+    _emit(dict(values, kind="schema_pass"))
+
+
+def schema_result(**values):
+    """A Schemacraft run came to its end. Always emitted so the record is kept
+    even with the overlay off."""
+    _emit(dict(values, kind="schema_result"))

@@ -1,12 +1,91 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The custom market as one visit: the fuel plan in gifts, the buy loop,
-the single fuse session and the enhance dialog, with the screen stubbed."""
+"""The market's parts: the fuel plan in gifts, the buying trip, the single
+fuse session and the enhance dialog, with the screen stubbed. The visit as
+a list of actions is in test_market_actions.py."""
 import types
 
+import numpy as np
 import pytest
 
 from wbcore import shop as S
 from wbcore.utils import params as p
+
+
+# --- the enhance shelf -----------------------------------------------------
+
+THRILL, BRANCH, POWDER = "Thrill", "Thunderbranch", "Smoking Gunpowder"      # tier 4, 3 and 2
+
+
+@pytest.fixture
+def upties(monkeypatch):
+    """The enhance shelf with every gift owned: `cost`, what `off` takes off
+    a price, and what was done, an uptie as (gift, levels asked, got)."""
+    log = types.SimpleNamespace(cost=1000, off=0.0, did=[], at="", levels={})
+
+    def dialog(levels):
+        got, tier = 0, S.load_catalog_tier(log.at)
+        for want in (levels, 1) if levels > 1 else (1,):
+            have = log.levels.get(log.at, 0)
+            price = (1 - log.off) * S.uptie_owed(tier, have, have + want)
+            if price <= log.cost:
+                got, log.cost = want, log.cost - int(price)
+                log.levels[log.at] = have + want
+                break
+        log.did.append((log.at, levels, got))
+        return got
+    from wbcore.market_catalog import load_market_catalog
+    cat = load_market_catalog()
+    monkeypatch.setattr(S, "load_catalog_tier", lambda n: cat[n]["tier"], raising=False)
+    for name, value in (("_settled_cost", lambda *a, **k: log.cost), ("_enhance_dialog", dialog),
+                        ("_shelf_has_catalog", lambda n: (n, 0)), ("win_click", lambda at: setattr(log, "at", at[0])),
+                        ("close_panel", lambda: log.did.append("closed")), ("time", types.SimpleNamespace(sleep=lambda s: None))):
+        monkeypatch.setattr(S, name, value)
+    monkeypatch.setattr(S, "ClickAction", lambda *a, **k: types.SimpleNamespace(
+        execute=lambda *_: log.did.append("opened")))
+    monkeypatch.setattr(p, "CUSTOM_ENHANCE_DONE", {})
+    monkeypatch.setattr(p, "UPTIE_SHORT", {})
+    return log
+
+
+def test_the_upties_go_down_the_list_as_far_as_the_cost_allows(upties):
+    upties.cost = 412                                  # a shop of 24 December
+    S._enhance_catalog([(THRILL, 2), (BRANCH, 2)], sure=True)
+    assert upties.did == ["opened", (THRILL, 2, 2), (BRANCH, 1, 1), "closed"]
+    assert p.CUSTOM_ENHANCE_DONE == {THRILL: 2, BRANCH: 1} and upties.cost == 37
+
+
+def test_the_enhance_panel_stays_shut_when_no_uptie_can_be_paid(upties, caplog):
+    upties.cost, p.CUSTOM_ENHANCE_DONE = 37, {BRANCH: 1}
+    with caplog.at_level("INFO"):
+        S._enhance_catalog([(BRANCH, 2), (THRILL, 2)], sure=True)
+    assert upties.did == [] and "37 cost is not enough to uptie Thunderbranch, Thrill" in caplog.text
+
+
+def test_an_uptie_that_was_greyed_waits_for_more_cost(upties):
+    upties.cost = 67                                   # 75 for the first level: near enough to ask
+    S._enhance_catalog([(BRANCH, 2)], sure=True)
+    assert upties.did == ["opened", (BRANCH, 1, 0), "closed"] and p.UPTIE_SHORT == {(BRANCH, 0): 67}
+    del upties.did[:]
+    S._enhance_catalog([(BRANCH, 2)], sure=True)       # the visit's second Enhance
+    assert upties.did == []
+    upties.cost = 80                                   # the next shop
+    S._enhance_catalog([(BRANCH, 2)], sure=True)
+    assert upties.did == ["opened", (BRANCH, 1, 1), "closed"]
+
+
+def test_a_shop_that_takes_some_off_is_still_asked(upties):
+    upties.cost, upties.off = 68, 0.1                  # 67.5 there instead of 75
+    S._enhance_catalog([(BRANCH, 1)], sure=True)
+    assert upties.did == ["opened", (BRANCH, 1, 1), "closed"]
+
+
+def test_a_cost_that_does_not_read_leaves_it_to_the_dialog(upties, monkeypatch):
+    def unread():
+        raise RuntimeError("the cost does not read")
+    monkeypatch.setattr(S, "_settled_cost", unread)
+    upties.cost = 200
+    S._enhance_catalog([(BRANCH, 2), (POWDER, 2)], sure=True)
+    assert upties.did == ["opened", (BRANCH, 2, 1), (BRANCH, 1, 0), (POWDER, 2, 1), (POWDER, 1, 0), "closed"]
 
 
 # --- the fuel plan ---------------------------------------------------------
@@ -115,6 +194,8 @@ def shop_screen(monkeypatch):
     monkeypatch.setattr(S, "close_panel", lambda: None)
     monkeypatch.setattr(S.time, "sleep", lambda s: None)
     monkeypatch.setattr(S, "win_click", lambda *a, **k: click(a[0] if len(a) == 1 else (a[0], a[1]), **k))
+    monkeypatch.setattr(S, "screenshot", lambda region=None: np.full(
+        (region[3], region[2], 3), 40 + 23 * log["at"] % 180, np.uint8))
     monkeypatch.setattr(p, "SHELF_REFRESHES", 0, raising=False)
     monkeypatch.setattr(p, "BUFF", [0] * 10)
     monkeypatch.setattr(p, "SUPER", "shop")
@@ -170,10 +251,18 @@ def test_the_free_refresh_comes_first_and_each_paid_one_costs_15_more(shop_scree
     have = {3: 1, 2: 1}
     assert S._buy_fuel(have, [ROCK], T4) == (None, [])
     assert log["refresh"] == 3 and p.SHELF_REFRESHES == 3
-    assert log["funds"] == 1000 - 0 - 15 - 30 - 250
-    assert S._refresh_fee() == 45
+    # The free one counts: the shop's own labels read 30 and 105 after it,
+    # 45 and 120 after the first paid one.
+    assert log["funds"] == 1000 - 0 - 30 - 45 - 250
+    assert S._refresh_fee() == 60
+    p.SHELF_REFRESHES = 1
+    assert S._refresh_fee() == 30 and S._keyword_fee() == 105
+    p.SHELF_REFRESHES = 2
+    assert S._refresh_fee() == 45 and S._keyword_fee() == 120
     monkeypatch.setattr(p, "BUFF", [3] + [0] * 9)        # at ++: two free ones
-    assert S._free_refreshes() == 2 and S._refresh_fee() == 30
+    assert S._free_refreshes() == 2 and S._refresh_fee() == 45
+    p.SHELF_REFRESHES = 1
+    assert S._refresh_fee() == 0
 
 
 def test_refreshes_are_paid_for_only_where_the_floor_rule_allows(shop_screen, monkeypatch):
@@ -291,13 +380,17 @@ def test_the_cost_is_read_once_it_has_stopped_changing(monkeypatch):
     monkeypatch.setattr(S.time, "sleep", lambda s: None)
     assert S._settled_cost() == 750 and readings == [750]
     # A purchase is not confirmed by the tail of the last one's drop.
-    readings[:] = [700, 700, 700, 700]
+    readings[:] = [700] * 10
     monkeypatch.setattr(S, "win_click", lambda *a, **k: None)
     monkeypatch.setattr(S, "conf_gift", lambda: None)
     monkeypatch.setattr(S, "close_panel", lambda: None)
-    assert S._buy_shelf_gift((5, 5), 700) is None
+    assert S._buy_shelf_gift((5, 5), 700) is None and readings == []
     readings[:] = [640, 450, 450]
     assert S._buy_shelf_gift((5, 5), 700) == 450
+    # No purchase window at all: nothing to wait for.
+    monkeypatch.setattr(S, "conf_gift", lambda: False)
+    readings[:] = [700]
+    assert S._buy_shelf_gift((5, 5), 700) is None and readings == [700]
 
 
 def test_a_gift_of_the_plan_on_the_shelf_is_bought_outright(shop_screen):
@@ -360,8 +453,8 @@ def test_tier_1_gifts_no_craft_uses_are_sold_when_the_cost_is_short(shop_screen)
 def test_the_spare_tier_1s_go_before_a_craft_is_given_up(shop_screen, monkeypatch):
     """The VM's run 4, floor 4: the trip began with the cost for Fragment
     of Decay, the shelf's prices and four refreshes took it, and the last
-    tier 2 was short with 396 cost and 300 kept back for Clear Mirror's
-    ++. The four tier 1s no craft uses are sold then, not after."""
+    tier 2 was short with little more than the 300 kept back for Clear
+    Mirror's ++. The four tier 1s no craft uses are sold then, not after."""
     log = shop_screen
     calls = []
 
@@ -379,10 +472,11 @@ def test_the_spare_tier_1s_go_before_a_craft_is_given_up(shop_screen, monkeypatc
     have = {1: 4, 2: 0, 3: 0, 4: 0}
     assert S._buy_fuel(have, [DECAY], T4, keep={DECAY: 300}, raise_cost=raise_cost,
                        paid_for=lambda name: True) == (None, [])
-    assert calls == [(300 + 200 + (60 + 75 + 90) + 40, 4)]
+    left = 1100 - 300 - (0 + 30 + 45 + 60) - 314
+    assert calls == [(300 + 200 + (75 + 90 + 105) + 40, 4)]
     assert log["clicks"] == [(20, 20), (21, 21), (12, 12)]
     assert have[1] == 0 and have[2] == 1 and have[3] == 2
-    assert log["refresh"] == 5 and log["funds"] == 396 + 4 * 75 - 60 - 200
+    assert log["refresh"] == 5 and log["funds"] == left + 4 * 75 - 75 - 200
     # Once a trip: the shelves after the sale show nothing, and the trip
     # ends when a refresh would leave less than a tier 2 costs.
     log["shelves"], log["at"], log["refresh"], log["clicks"] = (
@@ -393,7 +487,7 @@ def test_the_spare_tier_1s_go_before_a_craft_is_given_up(shop_screen, monkeypatc
     short, _got = S._buy_fuel(have, [DECAY], T4, keep={DECAY: 300},
                               raise_cost=raise_cost, paid_for=lambda name: True)
     assert short == (DECAY, {3: 0, 2: 1}) and len(calls) == 1
-    assert log["refresh"] == 6 and log["funds"] == 396 + 300 - 60 - 75
+    assert log["refresh"] == 5 and log["funds"] == left + 300 - 75
     # Without a way to sell, or where the floor spends no cost on the
     # craft, it stops as before.
     log["shelves"], log["at"], log["refresh"], log["clicks"] = (
@@ -401,7 +495,7 @@ def test_the_spare_tier_1s_go_before_a_craft_is_given_up(shop_screen, monkeypatc
     log["funds"], calls[:] = 1100, []
     p.SHELF_REFRESHES = 0
     short, _got = S._buy_fuel({1: 4, 2: 0, 3: 0, 4: 0}, [DECAY], T4, keep={DECAY: 300})
-    assert short == (DECAY, {3: 0, 2: 1}) and log["funds"] == 396
+    assert short == (DECAY, {3: 0, 2: 1}) and log["funds"] == left
     assert S._spare_tier1({1: 4, 2: 0, 3: 2, 4: 0}, [4]) == 4
 
 
@@ -426,10 +520,10 @@ def test_the_fuse_menu_gets_a_second_try_after_buying(monkeypatch):
 def test_sell_takes_only_the_tiers_and_the_number_asked_for(monkeypatch):
     state = {"funds": 100, "passes": []}
 
-    def search(reg, tiers=(2, 1, 3, 4)):
+    def search(reg, tiers=(2, 1, 3, 4), more=None):
         state["passes"].append(tiers)
         state["funds"] += 75
-        return True
+        return 1, False
     monkeypatch.setattr(S, "balance", lambda: state["funds"])
     monkeypatch.setattr(S, "search_sell", search)
     monkeypatch.setattr(S, "Action", lambda *a, **k: types.SimpleNamespace(execute=lambda *_: None))
@@ -444,6 +538,38 @@ def test_sell_takes_only_the_tiers_and_the_number_asked_for(monkeypatch):
     assert state["passes"] == [(2, 1, 3, 4)]
 
 
+@pytest.mark.parametrize("shelf, funds, need, tiers, limit, did, there", [
+    ([1, 1, 1], 332, 450, (1,), 2, ["open", "sell", "sell", "close"], True),
+    ([1, 1, 1], 400, 450, (1,), 5, ["open", "sell", "close"], True),       # one may do: the cost is read
+    ([1, 1, 1], 100, 900, (1,), 1, ["open", "sell", "close"], False),
+    ([2, 1], 100, 900, (1,), 5, ["open", "sell", "close"], False),         # nothing more: no second look
+    ([3, 1, 2], 100, 500, (2, 1, 3, 4), None, ["open", "sell", "sell", "sell", "close", "open", "close"], False),
+])
+def test_one_visit_of_the_sell_menu_takes_what_the_cost_needs(monkeypatch, shelf, funds, need, tiers,
+                                                              limit, did, there):
+    shop = {"funds": funds, "shelf": list(shelf), "did": [], "went": []}
+
+    def look(reg, h, market_mode=None):
+        return ({t: [(10 * i, 0, h) for i, g in enumerate(shop["shelf"]) if g == t] for t in (1, 2, 3, 4)},)
+
+    def sold(close=True):
+        shop["went"].append(shop["shelf"].pop(shop["picked"]))
+        shop["funds"] += 80
+        shop["did"] += ["sell", "close"] if close else ["sell"]
+    monkeypatch.setattr(S, "balance", lambda: shop["funds"])
+    monkeypatch.setattr(S, "Action", lambda *a, **k: types.SimpleNamespace(
+        execute=lambda *_: shop["did"].append("open")))
+    monkeypatch.setattr(S, "inventory_check", look)
+    monkeypatch.setattr(S, "_shelf_ready", lambda *a: None)
+    monkeypatch.setattr(S, "win_click", lambda at, **k: shop.update(picked=at[0] // 10))
+    monkeypatch.setattr(S, "_sell_chosen", sold)
+    monkeypatch.setattr(S, "close_panel", lambda: shop["did"].append("close"))
+    monkeypatch.setattr(S, "now_rgb", types.SimpleNamespace(button=lambda *a, **k: False))
+    assert S.sell({"fuel": need}, tiers=tiers, limit=limit) is there
+    assert shop["did"] == did
+    assert shop["went"] == sorted(shop["went"], key=tiers.index)
+
+
 # --- the fuse session ---------------------------------------------------------
 
 @pytest.fixture
@@ -456,6 +582,7 @@ def fuse_menu(monkeypatch):
         "Artistic Sense": {"tier": 4, "keyword": "sinking", "sell_path": "x"},
         "Fragment of Decay": {"tier": 4, "keyword": "sinking", "sell_path": "x"},
         "Grand Welcome": {"tier": 3, "keyword": "keywordless", "sell_path": "x"},
+        "Nebulizer": {"tier": 2, "keyword": "poise", "sell_path": "x"},
     }
     monkeypatch.setattr(S, "load_market_catalog", lambda: cat, raising=False)
     import wbcore.market_catalog as MC
@@ -476,18 +603,18 @@ def fuse_menu(monkeypatch):
     def inventory():
         log["scans"] += 1
         pool = {t: list(v) for t, v in log["pool"].items()}
-        return pool, pool, {}
+        return pool, pool, {"kept:" + n: (1, 1, 0) for n in log["owned"]}
 
     def actual(tier, pool):
-        # The real decision on the menu's own pool: a tier 4 fusion yields
-        # the next gift of log["next"], anything lower a tier 3.
+        # The real decision on the menu's own pool: a tier 4 or tier 2
+        # fusion yields the next gift of log["next"], a tier 3 one a tier 3.
         combo, missing = S.decide_fusion(tier, log["pool"])
         if missing:
             return missing
         for t in combo:
             log["pool"][t].pop()
-        if tier == 4 and sum(S.item_points[t] for t in combo) >= 25:
-            log["crafts"].append(4)
+        if tier == 2 or tier == 4 and sum(S.item_points[t] for t in combo) >= 25:
+            log["crafts"].append(tier)
             log["owned"].add(log["next"].pop(0))
         else:
             log["crafts"].append(3)
@@ -496,6 +623,7 @@ def fuse_menu(monkeypatch):
 
     monkeypatch.setattr(S, "_open_fuse_menu", open_menu)
     monkeypatch.setattr(S, "_select_fuse_keyword", select)
+    monkeypatch.setattr(S, "win_moveTo", lambda *a, **k: None)
     monkeypatch.setattr(S, "_shelf_has_catalog", shelf_has)
     monkeypatch.setattr(S, "get_inventory", inventory)
     def buy(have, names, tier_of, **k):
@@ -512,6 +640,7 @@ def fuse_menu(monkeypatch):
     monkeypatch.setattr(p, "WISHMAKING", False)
     monkeypatch.setattr(p, "RUN_SCRIPT", "")
     monkeypatch.setattr(p, "RUN_HELD", set(), raising=False)
+    monkeypatch.setattr(p, "RUN_BOUGHT", set())
     return log
 
 
@@ -608,6 +737,7 @@ def test_a_craft_gone_wrong_is_shopped_for_again_though_a_later_one_was_short(
         if log["buys"] == 2:
             log["pool"][3].append((3, 3, 0))
             log["pool"][2].append((1, 1, 0))
+        have.update({t: len(v) for t, v in log["pool"].items()})
         return (mirror, {3: 2, 2: 1}), []
     monkeypatch.setattr(S, "_buy_fuel", buy)
     done = set()
@@ -627,7 +757,7 @@ def test_a_craft_that_lands_on_the_keywords_other_target_is_recorded_at_once(fus
     assert log["keywords"] == ["repoise"]                  # no trip to Sinking for nothing
 
 
-def test_a_gift_bought_off_the_shelf_is_confirmed_like_a_craft(fuse_menu, monkeypatch, caplog):
+def test_a_gift_bought_off_the_shelf_is_done_and_the_menu_stays_shut(fuse_menu, monkeypatch):
     log = fuse_menu
     rock, mirror = "Fragment of Conceit", "Clear Mirror, Calm Water"
     log["pool"] = {1: [], 2: [], 3: [], 4: []}
@@ -639,10 +769,9 @@ def test_a_gift_bought_off_the_shelf_is_confirmed_like_a_craft(fuse_menu, monkey
         return (rock, {3: 2, 2: 1}), [mirror]
     monkeypatch.setattr(S, "_buy_fuel", buy)
     done = set()
-    with caplog.at_level("INFO"):
-        S._fuse_session([rock, mirror], done, buy_allowed=True)
-    assert done == {mirror} and log["crafts"] == []
-    assert "bought 'Clear Mirror, Calm Water'" in caplog.text
+    S._fuse_session([rock, mirror], done, buy_allowed=True)
+    assert done == {mirror} == p.RUN_BOUGHT and log["crafts"] == []
+    assert log["opens"] == 1                               # nothing in there to craft
 
 
 def test_the_buying_trips_of_a_visit_are_capped(fuse_menu):
@@ -739,36 +868,84 @@ def test_a_greyed_confirm_cancels_and_buys_nothing(dialog):
     assert dialog["clicks"][-1] == (733, 876)
     dialog["confirm2"] = False                               # no dialog at all
     dialog["clicks"].clear()
-    assert S._enhance_dialog(1) == 0 and dialog["clicks"] == []
+    assert S._enhance_dialog(1) is None and dialog["clicks"] == []
 
 
 # --- the verification round ------------------------------------------------
 
 def test_the_menu_counts_as_open_under_its_own_keyword_dialog(monkeypatch):
-    shown = {"keywordSel"}
-    monkeypatch.setattr(S, "chain_actions", lambda *a, **k: None)
-    monkeypatch.setattr(S, "Action", lambda *a, **k: None)
+    shown, clicks = {"keywordSel"}, []
+    monkeypatch.setattr(p, "SUPER", "shop")
+    monkeypatch.setattr(S, "loc", types.SimpleNamespace(
+        button=lambda name, *a, **k: name in shown))
+    monkeypatch.setattr(S, "win_click", lambda *a, **k: clicks.append(a))
+    monkeypatch.setattr(S, "wait_while_condition", lambda cond, *a, **k: not cond())
     monkeypatch.setattr(S, "now", types.SimpleNamespace(
         button=lambda name, *a, **k: name in shown))
-    assert S._open_fuse_menu()
+    assert S._open_fuse_menu() and clicks == []              # already open
     shown.clear()
-    assert not S._open_fuse_menu()
+    assert not S._open_fuse_menu() and clicks == []          # no shop to click in
     shown.add("fuse")
     assert S._open_fuse_menu()
+    shown.clear()
+    shown.add("shop")
+    assert not S._open_fuse_menu() and clicks == [(410, 580)] * 3
 
 
-def test_the_tab_order_stops_at_the_first_short_target(fuse_menu):
+def test_a_dropped_click_on_the_keyword_button_is_made_again_soon(monkeypatch):
+    game = {"t": 0.0, "takes_from": 0.0, "up": False}
+    clicks, slow = [], []
+
+    def click(*at, **_k):
+        clicks.append((round(game["t"], 2), at))
+        game["up"] = game["t"] >= game["takes_from"]
+
+    def until(cond, action, interval, timer):
+        end, due = game["t"] + timer, game["t"]
+        while cond():
+            if game["t"] >= end:
+                return False
+            if game["t"] >= due:
+                action()
+                due = game["t"] + interval
+            game["t"] += 0.05
+        return True
+    monkeypatch.setattr(S, "win_click", click)
+    monkeypatch.setattr(S, "wait_while_condition", until)
+    monkeypatch.setattr(S, "now", types.SimpleNamespace(button=lambda *a, **k: game["up"]))
+    monkeypatch.setattr(S, "ClickAction", lambda *a, **k: types.SimpleNamespace(
+        execute=lambda _preset: slow.append(a)))
+    S._open_keyword_window()
+    assert clicks == [(0.0, (469, 602))]
+    S._open_keyword_window()                                 # it is up: no click
+    assert len(clicks) == 1
+    game.update(t=0.0, takes_from=0.3, up=False)             # the menu is still coming up
+    del clicks[:]
+    S._open_keyword_window()
+    assert [at for at, _ in clicks] == [0.0, pytest.approx(1.0, abs=0.06)] and not slow
+    game.update(t=0.0, takes_from=99, up=False)              # never: the usual way reports it
+    S._open_keyword_window()
+    assert slow == [((469, 602),)]
+
+
+def test_a_target_short_of_fuel_lets_the_ones_after_it_go_ahead(fuse_menu):
+    """The report: nothing further down the list was made while a target
+    before it was short. With `hold` (every shop but the last) only a craft
+    that would take fuel from it waits."""
     log = fuse_menu
+    log["pool"] = {1: [(4, 4, 0)] * 2, 2: [(1, 1, 0)] * 2, 3: [(2, 2, 0)], 4: []}
+    log["next"] = ["Nebulizer"]
+    done = set()
+    names = ["Fragment of Conceit", "Nebulizer"]
+    S._fuse_session(names, done, buy_allowed=False, hold=True)
+    assert log["crafts"] == [2] and done == {"Nebulizer"}
+    log["crafts"].clear()
     log["pool"] = {1: [], 2: [(1, 1, 0)] * 3, 3: [(2, 2, 0)], 4: []}
-    log["next"] = []
-    S._fuse_session(["Fragment of Conceit", "Grand Welcome"], set(),
-                    buy_allowed=False, sequential=True)
+    names = ["Fragment of Conceit", "Grand Welcome"]         # takes all three tier 2s
+    S._fuse_session(names, set(), buy_allowed=False, hold=True)
     assert log["crafts"] == []
-    assert log["keywords"] == ["repoise"]
-    log["pool"] = {1: [], 2: [(1, 1, 0)] * 3, 3: [(2, 2, 0)], 4: []}
-    S._fuse_session(["Fragment of Conceit", "Grand Welcome"], set(),
-                    buy_allowed=False)
-    assert log["crafts"] == [3]                              # the plan goes on
+    S._fuse_session(names, set(), buy_allowed=False)
+    assert log["crafts"] == [3]                              # the last shop, or a floor plan
 
 
 def test_a_target_craftable_from_the_pool_is_not_shopped_for(fuse_menu):
@@ -897,27 +1074,35 @@ def test_team_stems_match_the_plan_names():
     assert S._stem_name("conceit", []) is None
 
 
+def _all_steps_on(monkeypatch):
+    """A visit with every shop step on and the usual actions, which touches
+    neither the shelf nor a swap."""
+    for flag in ("SKIP_EGO_BUYING", "SKIP_EGO_FUSION", "SKIP_EGO_ENHANCING",
+                 "SKIP_EGO_CHECK"):
+        monkeypatch.setattr(p, flag, False, raising=False)
+    monkeypatch.setattr(p, "MARKET_ACTIONS", None)
+    monkeypatch.setattr(p, "SKILL_REPLACE_ACTIVE", set())
+    monkeypatch.setattr(p, "SWAPS_OPEN", False)
+    monkeypatch.setattr(S, "close_panel", lambda: None)
+
+
 def test_the_plan_protections_reach_the_scan_when_the_tab_is_empty(monkeypatch):
     plan = {"protected": ["Fragment of Conceit", "Cigarette Holder"],
             "fuse": ["Fragment of Conceit"], "enhance2": []}
     seen = {}
-    monkeypatch.setattr(S, "_hollow_plan", lambda: plan)
-    monkeypatch.setattr(S, "_scripted_order", lambda names: list(names or []))
-    monkeypatch.setattr(S, "_held_back", lambda t: t)
+    _all_steps_on(monkeypatch)
+    monkeypatch.setattr(S, "_hollow_plan", lambda **k: plan)
     monkeypatch.setattr(S, "_fuse_session", lambda *a, **k: seen.update(
         keep=list(p.MARKET_GIFTS.get("keep_fuse") or []), kw=dict(k)))
-    monkeypatch.setattr(S, "_enhance_catalog", lambda t: None)
+    monkeypatch.setattr(S, "_enhance_catalog", lambda *a, **k: None)
     monkeypatch.setattr(p, "MARKET_GIFTS", {})
-    monkeypatch.setattr(p, "CUSTOM_MARKET_DONE", False)
     monkeypatch.setattr(p, "CUSTOM_FUSE_DONE", set())
-    for flag in ("SKIP_EGO_BUYING", "SKIP_EGO_FUSION", "SKIP_EGO_ENHANCING"):
-        monkeypatch.setattr(p, flag, False, raising=False)
     before = p.MARKET_GIFTS
     monkeypatch.setattr(p, "LVL", 3)
-    S.custom_market()
-    assert seen["keep"] == plan["protected"]
+    S.run_market()
+    assert seen["keep"] == plan["protected"] == seen["kw"]["aside"]
     from wbcore import hollow as H
-    assert seen["kw"]["sequential"] is False and seen["kw"]["stock"] == 0
+    assert "hold" not in seen["kw"] and seen["kw"]["stock"] == 0
     assert seen["kw"]["paid_for"] is H.paid_refreshes
     assert p.MARKET_GIFTS is before and "keep_fuse" not in p.MARKET_GIFTS
     sold = []
@@ -926,40 +1111,41 @@ def test_the_plan_protections_reach_the_scan_when_the_tab_is_empty(monkeypatch):
     assert sold == [({"fuel": 700}, {"tiers": (1,), "limit": 2})]
 
 
-# --- must-gets before the others -------------------------------------------
+# --- the targets go in as they were put in ----------------------------------
 
-def test_the_must_gets_go_first_whatever_their_keyword(fuse_menu):
+def test_the_targets_are_worked_in_the_order_given_whatever_their_keyword(fuse_menu):
     log = fuse_menu
     log["pool"] = {1: [], 2: [(1, 1, 0)] * 4, 3: [(2, 2, 0)] * 8, 4: []}
     names = ["Fragment of Conceit", "Fragment of Decay",
              "Clear Mirror, Calm Water", "Artistic Sense"]
     log["next"] = list(names)
     done = set()
-    S._fuse_session(names, done, must=names[:2])
+    S._fuse_session(names, done)
     assert log["keywords"] == ["repoise", "resinking", "repoise", "resinking"]
     assert log["crafts"] == [4, 4, 4, 4] and done == set(names)
     assert log["opens"] == 1
 
 
-def test_fuel_is_bought_for_the_others_once_the_must_gets_are_done(fuse_menu, monkeypatch):
+def test_fuel_is_bought_for_whichever_target_is_still_short(fuse_menu, monkeypatch):
     log = fuse_menu
     log["pool"] = {1: [], 2: [(1, 1, 0)], 3: [(2, 2, 0)], 4: []}     # one tier 3 short
 
     def buy(have, names, tier_of, **k):
         log["buys"] += 1
         log["pool"][3].append((3, 3, 0))
-        return None, []
+        have[3] = have.get(3, 0) + 1
+        return (("Clear Mirror, Calm Water", {3: 2, 2: 1}) if len(names) > 1 else None), []
     monkeypatch.setattr(S, "_buy_fuel", buy)
     log["next"] = ["Clear Mirror, Calm Water"]
     done = set()
-    S._fuse_session(["Clear Mirror, Calm Water"], done, buy_allowed=True,
-                    must=["Fragment of Conceit", "Fragment of Decay"])   # both done
+    S._fuse_session(["Clear Mirror, Calm Water"], done, buy_allowed=True)
     assert log["buys"] == 1 and done == {"Clear Mirror, Calm Water"}
     log["pool"] = {1: [], 2: [(1, 1, 0)], 3: [(2, 2, 0)], 4: []}
     log["next"] = ["Fragment of Decay"]
+    log["owned"].clear()
     done = set()
     S._fuse_session(["Fragment of Decay", "Clear Mirror, Calm Water"], done,
-                    buy_allowed=True, must=["Fragment of Decay"])
+                    buy_allowed=True)
     assert log["buys"] == 2 and "Fragment of Decay" in done
 
 
@@ -971,7 +1157,7 @@ def test_a_short_tier_4_leaves_the_other_tier_4s_for_the_next_shop(fuse_menu):
     log["next"] = []
     names = ["Fragment of Conceit", "Fragment of Decay",
              "Clear Mirror, Calm Water", "Artistic Sense"]
-    S._fuse_session(names, set(), buy_allowed=False, must=names[:2])
+    S._fuse_session(names, set(), buy_allowed=False)
     assert log["keywords"] == ["repoise"]                    # no flip-flop
     assert log["scans"] == 1 and log["crafts"] == []
     # A lower tier after a short tier 4 is still tried (3 tier 2s make it).
@@ -984,52 +1170,50 @@ def test_a_short_tier_4_leaves_the_other_tier_4s_for_the_next_shop(fuse_menu):
 
 def _market_visit(monkeypatch, plan, done_fuse, floor):
     seen = {"enhanced": None}
-    monkeypatch.setattr(S, "_hollow_plan", lambda: plan)
-    monkeypatch.setattr(S, "_scripted_order", lambda names: list(names or []))
-    monkeypatch.setattr(S, "_held_back", lambda t: t)
+    _all_steps_on(monkeypatch)
+    monkeypatch.setattr(S, "_hollow_plan", lambda **k: plan)
     monkeypatch.setattr(S, "_fuse_session", lambda *a, **k: None)
     monkeypatch.setattr(S, "_uptie_reserve", lambda *a, **k: 0)
-    monkeypatch.setattr(S, "_enhance_catalog", lambda t: seen.__setitem__("enhanced", list(t)))
+    monkeypatch.setattr(S, "_enhance_catalog",
+                        lambda t, **k: seen.__setitem__("enhanced", list(t)))
     monkeypatch.setattr(p, "MARKET_GIFTS", {})
-    monkeypatch.setattr(p, "CUSTOM_MARKET_DONE", False)
     monkeypatch.setattr(p, "CUSTOM_FUSE_DONE", set(done_fuse))
     monkeypatch.setattr(p, "CUSTOM_ENHANCE_DONE", {})
     monkeypatch.setattr(p, "LVL", floor)
-    for flag in ("SKIP_EGO_BUYING", "SKIP_EGO_FUSION", "SKIP_EGO_ENHANCING"):
-        monkeypatch.setattr(p, flag, False, raising=False)
-    S.custom_market()
+    S.run_market()
     return seen["enhanced"]
 
 
 def test_a_floor_plan_hands_the_fuse_session_its_ranked_reserve(monkeypatch):
     four = ["Fragment of Conceit", "Clear Mirror, Calm Water",
             "Fragment of Decay", "Artistic Sense"]
-    plan = {"protected": [], "targets": four, "fuse": four[1:3], "must": four[:2],
+    plan = {"protected": [], "targets": four, "fuse": four[1:3],
             "enhance1": [], "enhance2": [four[1], four[3]]}
     seen = {}
-    monkeypatch.setattr(S, "_hollow_plan", lambda: plan)
-    monkeypatch.setattr(S, "_held_back", lambda t: t)
+    _all_steps_on(monkeypatch)
+    monkeypatch.setattr(S, "_hollow_plan", lambda **k: plan)
     monkeypatch.setattr(S, "_fuse_session", lambda *a, **k: seen.update(k))
-    monkeypatch.setattr(S, "_enhance_catalog", lambda t: None)
+    monkeypatch.setattr(S, "_enhance_catalog", lambda *a, **k: None)
     monkeypatch.setattr(S, "_hollow_sell", lambda *a: None)
     monkeypatch.setattr(p, "MARKET_GIFTS", {})
     monkeypatch.setattr(p, "CUSTOM_ENHANCE_DONE", {})
-    for flag in ("SKIP_EGO_BUYING", "SKIP_EGO_FUSION", "SKIP_EGO_ENHANCING"):
-        monkeypatch.setattr(p, flag, False, raising=False)
     # Kept back at the floor 3 shop too, where the upties themselves wait.
     for floor, keep in ((4, {four[1]: 0, four[2]: 300}), (3, {four[1]: 0, four[2]: 300})):
         monkeypatch.setattr(p, "LVL", floor)
-        monkeypatch.setattr(p, "CUSTOM_MARKET_DONE", False)
         monkeypatch.setattr(p, "CUSTOM_FUSE_DONE", {four[0], four[3]})
-        S.custom_market()
-        assert seen["keep"] == keep
+        S.run_market()
+        assert seen["keep"] == keep and "raise_cost" in seen
+    # Without a Sell or an Enhance on the list nothing is sold for the fuel
+    # and no cost is kept back for upties.
+    seen.clear()
+    S.run_market(["fuse"])
+    assert seen["keep"] == {four[1]: 0, four[2]: 0} and "raise_cost" not in seen
 
 
 def test_the_upties_wait_until_every_gift_is_crafted(monkeypatch):
     four = ["Fragment of Conceit", "Fragment of Decay",
             "Clear Mirror, Calm Water", "Artistic Sense"]
-    plan = {"protected": [], "fuse": ["Fragment of Decay"], "must": four[:2],
-            "enhance2": four[2:]}
+    plan = {"protected": [], "fuse": ["Fragment of Decay"], "enhance2": four[2:]}
     assert _market_visit(monkeypatch, plan, four[:1] + four[2:], 3) is None
     plan_done = dict(plan, fuse=[])
     assert _market_visit(monkeypatch, plan_done, four, 3) == [(n, 2) for n in four[2:]]
@@ -1041,7 +1225,7 @@ def test_an_unscanned_shelf_ends_the_session_with_a_warning(fuse_menu, monkeypat
     monkeypatch.setattr(S, "get_inventory", lambda: ({}, {}, {}))   # Skip EGO check
     names = ["Fragment of Conceit", "Fragment of Decay"]
     with caplog.at_level("WARNING"):
-        S._fuse_session(names, set(), must=names)
+        S._fuse_session(names, set())
     assert log["keywords"] == ["repoise"] and log["crafts"] == []
     assert "Skip EGO check" in caplog.text
 
@@ -1082,8 +1266,7 @@ def sell_pass(monkeypatch):
 
 def test_the_unprotected_gifts_are_sold_for_the_owed_upties(sell_pass):
     log = sell_pass
-    plan = {"protected": ["Torn Bandolier"] + FOUR, "fuse": [], "must": FOUR[:2],
-            "enhance2": FOUR[2:]}
+    plan = {"protected": ["Torn Bandolier"] + FOUR, "fuse": [], "enhance2": FOUR[2:]}
     p.MARKET_GIFTS["keep_sell"] = ["Grand Welcome"]
     S._hollow_sell(plan, set(FOUR), TWICE)
     assert log["sold"] == [{"upties": 600}]
@@ -1095,8 +1278,7 @@ def test_the_unprotected_gifts_are_sold_for_the_owed_upties(sell_pass):
 def test_the_sell_pass_waits_for_floor_4_and_sells_only_tier_1s_before_every_craft(
         sell_pass, monkeypatch):
     log = sell_pass
-    plan = {"protected": FOUR, "targets": FOUR, "fuse": [], "must": FOUR[:2],
-            "enhance2": FOUR[2:]}
+    plan = {"protected": FOUR, "targets": FOUR, "fuse": [], "enhance2": FOUR[2:]}
     monkeypatch.setattr(p, "LVL", 3)
     S._hollow_sell(plan, set(FOUR), TWICE)
     monkeypatch.setattr(p, "LVL", 4)
@@ -1113,7 +1295,7 @@ def test_the_sell_pass_waits_for_floor_4_and_sells_only_tier_1s_before_every_cra
 
 def test_nothing_is_sold_when_the_cost_already_covers_the_upties(sell_pass):
     log = sell_pass
-    plan = {"protected": FOUR, "fuse": [], "must": FOUR[:2], "enhance2": FOUR[2:]}
+    plan = {"protected": FOUR, "fuse": [], "enhance2": FOUR[2:]}
     log["funds"] = 600
     S._hollow_sell(plan, set(FOUR), TWICE)
     log["funds"] = 150
@@ -1131,41 +1313,38 @@ def test_nothing_is_sold_when_the_cost_already_covers_the_upties(sell_pass):
 
 def test_the_floor_4_visit_sells_between_the_fuse_session_and_the_upties(sell_pass, monkeypatch):
     log = sell_pass
-    plan = {"protected": FOUR, "fuse": [], "must": FOUR[:2], "enhance2": FOUR[2:]}
-    monkeypatch.setattr(S, "_hollow_plan", lambda: plan)
-    monkeypatch.setattr(S, "_scripted_order", lambda names: list(names or []))
+    plan = {"protected": FOUR, "fuse": [], "enhance2": FOUR[2:]}
+    _all_steps_on(monkeypatch)
+    monkeypatch.setattr(S, "_hollow_plan", lambda **k: plan)
     monkeypatch.setattr(S, "_fuse_session", lambda *a, **k: log["order"].append("fuse"))
-    monkeypatch.setattr(S, "_enhance_catalog", lambda t: log["order"].append("enhance"))
-    monkeypatch.setattr(p, "CUSTOM_MARKET_DONE", False)
+    monkeypatch.setattr(S, "_enhance_catalog", lambda t, **k: log["order"].append("enhance"))
     monkeypatch.setattr(p, "CUSTOM_FUSE_DONE", set(FOUR))
-    for flag in ("SKIP_EGO_BUYING", "SKIP_EGO_FUSION", "SKIP_EGO_ENHANCING"):
-        monkeypatch.setattr(p, flag, False, raising=False)
-    S.custom_market()
+    S.run_market()
     assert log["order"] == ["sell", "enhance"]                # no fuse: all crafted
     assert log["sold"] == [{"upties": 600}]
-    monkeypatch.setattr(p, "CUSTOM_MARKET_DONE", False)
+    for actions in (["enhance", "sell"], ["enhance"]):        # no Sell ahead of the upties
+        log["funds"], log["order"], log["sold"] = 150, [], []
+        S.run_market(actions)
+        assert log["order"] == ["enhance"] and log["sold"] == []
     monkeypatch.setattr(p, "SKIP_EGO_ENHANCING", True)
     log["funds"], log["order"], log["sold"] = 150, [], []
-    S.custom_market()
+    S.run_market()
     assert log["order"] == [] and log["sold"] == []           # no upties, no selling
 
 
 def test_a_sell_error_leaves_the_tags_and_the_upties_intact(sell_pass, monkeypatch):
     log = sell_pass
-    plan = {"protected": FOUR, "fuse": [], "must": FOUR[:2], "enhance2": FOUR[2:]}
+    plan = {"protected": FOUR, "fuse": [], "enhance2": FOUR[2:]}
 
     def boom(gifts, **k):
         log["order"].append("sell")
         raise RuntimeError("Infinite loop exited")
+    _all_steps_on(monkeypatch)
     monkeypatch.setattr(S, "sell", boom)
-    monkeypatch.setattr(S, "_hollow_plan", lambda: plan)
-    monkeypatch.setattr(S, "_scripted_order", lambda names: list(names or []))
+    monkeypatch.setattr(S, "_hollow_plan", lambda **k: plan)
     monkeypatch.setattr(S, "_fuse_session", lambda *a, **k: None)
-    monkeypatch.setattr(S, "_enhance_catalog", lambda t: log["order"].append("enhance"))
-    monkeypatch.setattr(p, "CUSTOM_MARKET_DONE", False)
+    monkeypatch.setattr(S, "_enhance_catalog", lambda t, **k: log["order"].append("enhance"))
     monkeypatch.setattr(p, "CUSTOM_FUSE_DONE", set(FOUR))
-    for flag in ("SKIP_EGO_BUYING", "SKIP_EGO_FUSION", "SKIP_EGO_ENHANCING"):
-        monkeypatch.setattr(p, flag, False, raising=False)
-    S.custom_market()
+    S.run_market()
     assert log["order"] == ["sell", "enhance"]
     assert p.CUSTOM_SELL_ACTIVE is False and "keep_sell" not in p.MARKET_GIFTS

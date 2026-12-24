@@ -70,6 +70,37 @@ def test_a_dimmed_row_is_still_editable(page):
     assert page._skill_repeats["Yi Sang"][card.swap()] == 3
 
 
+def _drop(stack, key, y):
+    """Drop the row `key` on the stack at height `y`."""
+    from PySide6.QtCore import QMimeData, QPointF, Qt
+    from PySide6.QtGui import QDropEvent
+    import gui_v2.mirror_dungeon_page as M
+    mime = QMimeData()
+    mime.setData(M._SKILL_CARD_MIME, key.encode())
+    stack.dropEvent(QDropEvent(
+        QPointF(20, y), Qt.DropAction.MoveAction, mime,
+        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier))
+
+
+def test_a_dropped_row_lands_where_it_was_let_go(page):
+    """A row dragged down by one place used to land one place too far."""
+    stack = page._skill_priority_stack
+    a, b, c = stack.order()
+    for i, card in enumerate(stack._cards):
+        card.setGeometry(0, i * 40, 300, 34)
+    mid = [i * 40 + 17 for i in range(3)]
+    for key, y, want in ((a, mid[1] + 8, [b, a, c]), (a, mid[2] + 8, [b, c, a]),
+                         (a, mid[1] - 8, [a, b, c]), (c, mid[1] - 8, [a, c, b]),
+                         (c, mid[0] - 8, [c, a, b]), (b, mid[2] + 8, [a, c, b])):
+        stack._cards = [next(k for k in stack._cards if k.swap() == s) for s in (a, b, c)]
+        for i, card in enumerate(stack._cards):
+            card.setGeometry(0, i * 40, 300, 34)
+        _drop(stack, key, y)
+        assert stack.order() == want, (key, y)
+        assert page._skill_order["Yi Sang"] == want
+        assert [k._rank.text() for k in stack._cards] == ["1", "2", "3"]
+
+
 def test_the_block_is_capped_in_width(page):
     import gui_v2.mirror_dungeon_page as M
     assert page._skill_priority_stack.parentWidget().parentWidget() \
@@ -140,10 +171,10 @@ def test_the_swap_floors_default_to_every_floor_and_follow_each_other(page):
     assert page._swap_labels[0].text() == "Skills will be swapped on floors 1 and 3."
     for f in (1, 3):
         page._swap_strips[1].floor_toggled.emit(f, False)
-    assert page._swap_labels[0].text() == "No floor picked: skills will not be swapped."
+    assert page._swap_labels[0].text() == "No floor is picked, so no skills get swapped."
     page._swap_rows[3].setChecked(True)
     assert page._swap_labels[0].text() == "Skills will be swapped on floor 3."
-    assert page._swap_strips[0]._tip(3).startswith("Skills will be swapped on floor 3")
+    assert page._swap_strips[0]._tip(3).startswith("Skills get swapped on floor 3.")
     assert page._swap_strips[0]._tip(1) == "Click to swap skills on floor 1 too."
 
 

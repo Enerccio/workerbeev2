@@ -223,6 +223,7 @@ class RemoteBridge(QObject):
     @Slot(object)
     def _on_dispatch(self, job):
         try:
+            self.co._settle()           # what the window has not handed over yet
             handler = self.handlers().get(job["type"])
             job["result"] = (handler(job["args"]) if handler
                              else (False, f"unknown command {job['type']!r}"))
@@ -230,6 +231,9 @@ class RemoteBridge(QObject):
             logging.exception("Remote command failed")
             job["result"] = (False, f"error: {error}")
         finally:
+            refresh = getattr(self.co._ui, "refresh_mirror", None)
+            if callable(refresh):       # the web window shows what was changed
+                refresh()
             self._refresh_state()
             job["done"].set()
 

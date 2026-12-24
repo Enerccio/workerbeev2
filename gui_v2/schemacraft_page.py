@@ -75,7 +75,15 @@ class SchemacraftPage(QWidget):
         outer.addWidget(card)
         outer.addStretch(1)
 
+        self._own = True
+        self._restore_state()
+        self._runs.valueChanged.connect(self._save)
+        self._boss.currentIndexChanged.connect(self._save)
+        self._weekly.toggled.connect(self._save)
+
+    def _restore_state(self):
         saved = load_section(_SECTION) or {}
+        self._own = saved.get("bot") != "upstream"
         try:
             self._runs.setValue(int(saved.get("runs", 1)))
         except (TypeError, ValueError):
@@ -83,16 +91,34 @@ class SchemacraftPage(QWidget):
         self._weekly.setChecked(bool(saved.get("weekly_stop", True)))
         boss = saved.get("final_boss", 0)
         self._boss.setCurrentIndex(boss if boss in (1, 2, 3) else 0)
-        self._runs.valueChanged.connect(self._save)
-        self._boss.currentIndexChanged.connect(self._save)
-        self._weekly.toggled.connect(self._save)
 
     def state(self) -> dict:
         return {"runs": self._runs.value(), "weekly_stop": self._weekly.isChecked(),
                 "final_boss": self._boss.currentIndex()}
 
     def _save(self, *_):
-        save_section(_SECTION, self.state())
+        save_section(_SECTION, {**self.state(),
+                                "bot": "fork" if self._own else "upstream"})
+
+    # --- for the web window, which has a choice of two bots ---------------
+    def chosen(self) -> bool:
+        """This bot plays Schemacraft, not upstream's (wbcore.schema)."""
+        return self._own
+
+    def page_state(self) -> dict:
+        s = self.state()
+        return {"bot": "Fork" if self._own else "Upstream", "runs": s["runs"],
+                "week": s["weekly_stop"], "boss": s["final_boss"]}
+
+    def set_page(self, value: dict) -> dict:
+        """Takes over what the web page holds; returns it as kept."""
+        self._own = value.get("bot") != "Upstream"
+        self._runs.setValue(int(value.get("runs") or 1))
+        self._weekly.setChecked(bool(value.get("week", True)))
+        boss = value.get("boss")
+        self._boss.setCurrentIndex(boss if boss in (1, 2, 3) else 0)
+        self._save()
+        return self.page_state()
 
     def set_running(self, running: bool):
         self._start.setEnabled(not running)

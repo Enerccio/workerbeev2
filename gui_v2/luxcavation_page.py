@@ -187,12 +187,14 @@ class _RotationPanel(QWidget):
                            if self._mode == "exp" else today[0])
         self._apply_btn.setText(f"Use {self._suggested} team")
         self._apply_btn.setToolTip(
-            f"Switch to {'EXP' if self._mode == 'exp' else 'Thread'} and set "
-            f"the team to {self._suggested}")
+            f"Switches to {'EXP' if self._mode == 'exp' else 'Thread'} and takes "
+            f"the {self._suggested} team.")
 
         self._clear(self._icons)
         for name in today:
-            self._icons.addWidget(_icon_label(name, 40, self))
+            icon = _icon_label(name, 40, self)
+            icon.show()
+            self._icons.addWidget(icon)
         self._name.setText("ALL" if len(today) > 2 else " / ".join(today))
         self._meta.setText(
             ("Damage type" if self._mode == "exp" else "Sin affinity")
@@ -205,6 +207,9 @@ class _RotationPanel(QWidget):
             cell.show()
             self._strip.addWidget(cell)
         self._strip.addStretch(1)
+        # The page slides in as a picture taken right after this, before Qt
+        # would get round to placing the new labels.
+        self.layout().activate()
 
 
 class LuxcavationPage(QWidget):

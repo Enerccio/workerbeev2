@@ -2,12 +2,13 @@
 """Frameless main window: splash morphs into the main UI on init complete."""
 
 import ctypes
+import logging
 import os
 import sys
 
 from PySide6.QtCore import (
-    QEasingCurve, QPropertyAnimation, QRect, Qt, QPoint,
-    QParallelAnimationGroup,
+    QEasingCurve, QEvent, QPropertyAnimation, QRect, Qt, QPoint,
+    QParallelAnimationGroup, QTimer,
 )
 from PySide6.QtGui import QColor, QCursor, QGuiApplication, QIcon, QPainter
 from PySide6.QtWidgets import (
@@ -16,9 +17,7 @@ from PySide6.QtWidgets import (
     QPushButton, QStackedWidget, QVBoxLayout, QWidget,
 )
 
-from .init_worker import (
-    InitThread, InitWorker, UpdateCheckWorker, UpdateApplyWorker,
-)
+from .init_worker import InitThread, UpdateCheckWorker, UpdateApplyWorker
 from .main_ui import MainUI
 from .run_coordinator import RunCoordinator
 from .splash import SplashWidget, _read_version
@@ -203,7 +202,15 @@ class _TitleBar(QFrame):
 
     def mouseMoveEvent(self, event):
         if self._drag_origin is not None and event.buttons() & Qt.MouseButton.LeftButton:
-            self._win.move(event.globalPosition().toPoint() - self._drag_origin)
+            at = event.globalPosition().toPoint()
+            if self._win.isMaximized():
+                off = at - self._win.frameGeometry().topLeft() - self._drag_origin
+                if off.manhattanLength() < 8:
+                    return
+                self._win.pull_down(at)
+                self._drag_origin = at - self._win.frameGeometry().topLeft()
+                self.sync_state()
+            self._win.move(at - self._drag_origin)
             event.accept()
 
     def mouseReleaseEvent(self, _event):
@@ -211,6 +218,19 @@ class _TitleBar(QFrame):
 
     def mouseDoubleClickEvent(self, _event):
         self._toggle_max()
+
+
+def _make_native(win: QWidget):
+    """Create the window's handle without the wait of an ordinary window:
+    its Direct3D probe takes AMD's driver ten seconds on a PC where AMD's own
+    software is not running. A tool window skips the probe, and its handle
+    can be turned into an ordinary window's."""
+    flags = win.windowFlags()
+    win.setWindowFlags(Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+    win.winId()
+    win.windowHandle().setFlags(flags)
+    win.overrideWindowFlags(flags)
+    win.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, True)
 
 
 class MainWindow(QMainWindow):
@@ -233,6 +253,11 @@ class MainWindow(QMainWindow):
 
         self._mode = mode
         self._on_splash = True
+        # What the splash still waits on before it gives way to the main UI.
+        self._waiting = {"pages", "update"} if mode == "update" else {"pages"}
+        self._build_queued = False
+        self._updating = False
+        self._failed = False
 
         self._resize_edge = 0
         self._resize_start_geo: QRect | None = None
@@ -244,6 +269,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._size_to_splash()
+        _make_native(self)
         self._start_init()
 
     def _build_ui(self):
@@ -268,6 +294,20 @@ class MainWindow(QMainWindow):
 
         self._splash = SplashWidget(self._stack)
         self._splash.close_clicked.connect(self.close)
+        self._stack.addWidget(self._splash)
+        self._stack.setCurrentWidget(self._splash)
+
+        # Pre-install opacity effects to avoid a flicker on first animation.
+        self._splash_opacity = QGraphicsOpacityEffect(self._splash)
+        self._splash_opacity.setOpacity(1.0)
+        self._splash.setGraphicsEffect(self._splash_opacity)
+
+        self._titlebar_opacity = QGraphicsOpacityEffect(self._titlebar)
+        self._titlebar_opacity.setOpacity(0.0)
+        self._titlebar.setGraphicsEffect(self._titlebar_opacity)
+
+    def _build_main_ui(self):
+        root = self._root
         # Main UI is created but NOT yet added to the stack: doing so would
         # make the QStackedWidget sizeHint max(splash, main) and force the
         # window taller than the splash. Added in _morph_to_main.
@@ -289,21 +329,14 @@ class MainWindow(QMainWindow):
                             + self._titlebar.findChildren(_WinButton))
         self._main.sidebar_width_changed.connect(
             lambda _w: self._position_snow())
-        self._stack.addWidget(self._splash)
-        self._stack.setCurrentWidget(self._splash)
-
-        # Pre-install opacity effects to avoid a flicker on first animation.
-        self._splash_opacity = QGraphicsOpacityEffect(self._splash)
-        self._splash_opacity.setOpacity(1.0)
-        self._splash.setGraphicsEffect(self._splash_opacity)
 
         self._main_opacity = QGraphicsOpacityEffect(self._main)
         self._main_opacity.setOpacity(0.0)
         self._main.setGraphicsEffect(self._main_opacity)
-
-        self._titlebar_opacity = QGraphicsOpacityEffect(self._titlebar)
-        self._titlebar_opacity.setOpacity(0.0)
-        self._titlebar.setGraphicsEffect(self._titlebar_opacity)
+        # Shown, unseen, under the splash so it is laid out before the morph.
+        self._main.show()
+        self._main.lower()
+        self._position_titlebar()
 
     def _search_shortcut(self, keys: str):
         """Focus the search bar, unless the user has bound this combination
@@ -333,7 +366,8 @@ class MainWindow(QMainWindow):
         )
 
     def _size_to_splash(self):
-        w, h = self._clamp_to_screen(Sizing.SPLASH_W, Sizing.SPLASH_H)
+        size = SplashWidget.best_size()
+        w, h = self._clamp_to_screen(size.width(), size.height())
         self.setGeometry(self._centered_rect(w, h))
         # Lock size so rotating tips with different widths don't resize.
         self.setFixedSize(w, h)
@@ -455,9 +489,7 @@ class MainWindow(QMainWindow):
         bottom.raise_()
 
     def _apply_rounded_corners(self):
-        """Windows 11 DWM rounded outer corners; no-op elsewhere."""
-        if not sys.platform.startswith("win"):
-            return
+        """Windows 11 DWM rounded outer corners; no-op on Windows 10."""
         try:
             hwnd = int(self.winId())
             pref = ctypes.c_int(_DWMWCP_ROUND)
@@ -468,11 +500,20 @@ class MainWindow(QMainWindow):
         except (OSError, AttributeError):
             pass
 
+    def pull_down(self, at: QPoint):
+        """Dragged while it fills the screen: its own size again, with the
+        pointer at the same share of its width."""
+        full, own = self.geometry(), self.normalGeometry()
+        share = (at.x() - full.x()) / max(1, full.width())
+        self.showNormal()       # its size only follows a moment later
+        self.setGeometry(at.x() - round(share * own.width()), full.y(),
+                         own.width(), own.height())
+
     def nativeEvent(self, event_type, message):
         """Frameless resize via WM_NCHITTEST. Resolving at the window level
         lets any edge/corner drag resize through child widgets, and gets the
         correct resize cursors + Aero snap. Non-border hits fall through."""
-        if sys.platform == "win32" and event_type == "windows_generic_MSG":
+        if event_type == "windows_generic_MSG":
             try:
                 from ctypes import wintypes
                 msg = wintypes.MSG.from_address(int(message))
@@ -510,19 +551,54 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
     def _start_init(self):
+        # The pages are built behind the splash once it has painted, while
+        # the update check runs; a window that starts minimised never
+        # paints, so half a second is the fallback.
+        self._splash.installEventFilter(self)
+        QTimer.singleShot(500, self._queue_build)
         if self._mode == "update":
             self._run_update_check_phase()
         else:
-            self._run_normal_init()
+            self._splash.show_loading()
 
-    def _run_normal_init(self):
+    def eventFilter(self, obj, event):
+        if obj is self._splash and event.type() == QEvent.Type.Paint:
+            self._queue_build()
+        return super().eventFilter(obj, event)
+
+    def _queue_build(self):
+        if self._build_queued:
+            return
+        self._build_queued = True
+        self._splash.removeEventFilter(self)
+        QTimer.singleShot(0, self._build_main)
+
+    def _build_main(self):
+        if not self._updating:
+            self._splash.set_status("Loading pages", 30)
+            self._splash.repaint()
+        from . import interact
+        try:
+            with interact.paused():
+                self._build_main_ui()
+        except Exception as exc:
+            logging.exception("Could not build the main window")
+            self._failed = True
+            self._on_init_done(False, f"{type(exc).__name__}: {exc}")
+            return
+        # A turn of the event loop first, so the work the build queued does
+        # not land on the morph's first frames.
+        QTimer.singleShot(0, lambda: self._ready("pages"))
+
+    def _ready(self, part: str):
+        if part in self._waiting:
+            self._waiting.discard(part)
+            if not self._waiting:
+                self._on_init_done(True, "")
+
+    def _update_settled(self):
         self._splash.show_loading()
-        self._init_thread = InitThread(self, worker=InitWorker())
-        self._init_thread.progress.connect(
-            lambda msg, pct: self._splash.set_status(msg, pct)
-        )
-        self._init_thread.finished_init.connect(self._on_init_done)
-        self._init_thread.start()
+        self._ready("update")
 
     def _run_update_check_phase(self):
         self._splash.set_subtitle("CHECKING FOR UPDATES")
@@ -542,29 +618,33 @@ class MainWindow(QMainWindow):
         self._pending_update = info if isinstance(info, dict) else None
 
     def _on_check_done(self, ok: bool, err: str):
+        if self._failed:
+            return          # the build's error stays on the splash
         if not ok:
             # A failed/blocked/timed-out update check must never strand the
             # splash - fall through to a normal launch.
-            self._splash.set_status("Update check skipped")
-            self._run_normal_init()
+            self._splash.set_status("The update check didn't work")
+            self._update_settled()
             return
         current = _read_version().lstrip("v")
         info = self._pending_update or {}
         remote = str(info.get("version", "")).lstrip("v")
         if not remote:
-            self._splash.set_status("Update check returned no version.")
+            self._splash.set_status("The update check didn't work")
+            self._update_settled()
             return
         # Already current: skip prompt, roll into normal init.
         from . import updater
         if not updater.is_newer(remote, current):
             self._splash.set_status(f"Up to date (v{current}).")
-            self._run_normal_init()
+            self._update_settled()
             return
 
         size_mb = int(int(info.get("size") or 0) // (1024 * 1024))
         self._splash.show_update_prompt(
             current=current, new=remote, size_mb=size_mb,
         )
+        self._updating = True
         self._splash.update_now.connect(self._on_update_yes)
         self._splash.update_skip.connect(self._on_update_no)
         # Test hook (unset in production): auto-accept so the update chain can
@@ -585,7 +665,7 @@ class MainWindow(QMainWindow):
         remote = str(info.get("version", "")).lstrip("v")
         url = str(info.get("download_url", ""))
         if not url:
-            self._splash.set_status("Update lost its download link; aborting.")
+            self._splash.set_status("The update has no download link. The next start tries again.")
             return
         self._splash.set_subtitle(
             f"UPDATING  -  v{_read_version().lstrip('v')}  \u2192  v{remote}"
@@ -603,12 +683,13 @@ class MainWindow(QMainWindow):
         self._apply_thread.start()
 
     def _on_update_no(self):
+        self._updating = False
         try:
             self._splash.update_now.disconnect(self._on_update_yes)
             self._splash.update_skip.disconnect(self._on_update_no)
         except (RuntimeError, TypeError):
             pass
-        self._run_normal_init()
+        self._update_settled()
 
     def _on_init_done(self, ok: bool, err: str):
         if not ok:
@@ -705,6 +786,13 @@ class MainWindow(QMainWindow):
         self._morph_group.finished.connect(self._morph_finished)
         self._morph_group.start()
 
+    def _opened(self):
+        """The window is up. The flag comes from the debug tool, which starts
+        WorkerBee again as administrator."""
+        if "--debug-tool" in sys.argv and self._coordinator is not None:
+            sys.argv.remove("--debug-tool")
+            QTimer.singleShot(600, self, lambda: self._coordinator.debug_tool())
+
     def _morph_finished(self):
         self._splash.stop_spinner()
         self._stack.setCurrentWidget(self._main)
@@ -717,3 +805,4 @@ class MainWindow(QMainWindow):
         for edge in self._snow:
             edge.arm()
         self._position_snow()
+        self._opened()

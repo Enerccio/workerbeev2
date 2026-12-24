@@ -285,9 +285,19 @@ def _title_label(text: str, parent, pixel: int = 2, section: bool = True):
             return lbl
     except Exception:
         pass
-    lbl = QLabel(text, parent)
+    lbl = QLabel(parent)
     lbl.setObjectName("sectionLabel" if section else "pageTitle")
+    set_title(lbl, text)
     return lbl
+
+
+def set_title(label, text: str):
+    """Put a title on its label. December colours some of the letters: the
+    pixel face does that by itself, a QLabel needs the markup."""
+    if isinstance(label, QLabel):
+        from . import seasonal
+        text = seasonal.markup(text) or text
+    label.setText(text)
 
 
 class _Folder:
@@ -457,17 +467,19 @@ class Card(QFrame):
             from . import seasonal
             title = seasonal.title(title)
         self.shown_title = title
+        self._title_lbl = None
 
         if title is not None and collapsible:
             self.header = _SectionHeader(title, self, trailing=trailing)
+            self._title_lbl = self.header._label
             self.header.toggled.connect(self._on_collapse)
             outer.addWidget(self.header)
         elif title is not None:
             head = QHBoxLayout()
             head.setContentsMargins(0, 0, 0, 0)
             head.setSpacing(Sizing.SPACE_SM)
-            lbl = _title_label(title, self, pixel=2, section=True)
-            head.addWidget(lbl)
+            self._title_lbl = _title_label(title, self, pixel=2, section=True)
+            head.addWidget(self._title_lbl)
             head.addStretch(1)
             if trailing is not None:
                 head.addWidget(trailing)
@@ -504,6 +516,13 @@ class Card(QFrame):
             shadow.setYOffset(6)
             shadow.setColor(QColor(0, 0, 0, 120))
             self.setGraphicsEffect(shadow)
+
+    def rebuild_brand(self):
+        """The season was switched (skins._rebrand_running_app)."""
+        if self._title_lbl is not None:
+            from . import seasonal
+            self.shown_title = seasonal.title(self.plain_title)
+            set_title(self._title_lbl, self.shown_title)
 
     def is_expanded(self) -> bool:
         return self.header is None or self.header.isChecked()
@@ -908,6 +927,7 @@ class PageHeader(QWidget):
         row.setSpacing(Sizing.SPACE_MD)
 
         from . import seasonal
+        self.plain_title = title
         self._title = _title_label(seasonal.title(title), self, pixel=3,
                                    section=False)
         row.addWidget(self._title)
@@ -924,6 +944,11 @@ class PageHeader(QWidget):
     def add_badge(self, widget: QWidget):
         """A small plate right after the title."""
         self._row.insertWidget(1, widget, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def rebuild_brand(self):
+        """The season was switched (skins._rebrand_running_app)."""
+        from . import seasonal
+        set_title(self._title, seasonal.title(self.plain_title))
 
 
 def windows_logo_pixmap(size: int = 18) -> "QPixmap":
@@ -2144,7 +2169,9 @@ class FloorPacks(QWidget):
     Selections (floor and Global) survive a swap where the pack still exists.
 
     `state()`        -> {floor: {raw_pack_key: 'priority'|'avoid'}} (per-floor)
-    `global_state()` -> {raw_pack_key: 'priority'|'avoid'}          (Global)."""
+    `global_state()` -> {raw_pack_key: 'priority'|'avoid'}          (Global)
+    Prioritised packs come first in both, in the order they were picked: of
+    two on offer the run takes the earlier one."""
 
     changed = Signal()
     PER_ROW = 6         # tiles to a row, whatever the width
@@ -2158,6 +2185,7 @@ class FloorPacks(QWidget):
         # separately so the per-floor state() stays floor-only.
         self._chips: dict[int, dict[str, PackTile]] = {}
         self._global_chips: dict[str, PackTile] = {}
+        self._order: dict = {}      # floor (None: Global) -> packs as picked
 
         col = QVBoxLayout(self)
         col.setContentsMargins(0, 0, 0, 0)
@@ -2289,7 +2317,8 @@ class FloorPacks(QWidget):
             chip._raw = pack
             if pack in prior_global:
                 chip.set_state(prior_global[pack])
-            chip.state_changed.connect(lambda *_: self.changed.emit())
+            chip.state_changed.connect(
+                lambda _n, _s, raw=pack: self._on_tile(None, raw))
             gflow.addWidget(chip)
             self._global_chips[pack] = chip
         self._stack.addWidget(global_page)
@@ -2309,10 +2338,15 @@ class FloorPacks(QWidget):
                     chip.set_state(prior[floor][pack])
                 elif pack in set(banned_by_floor.get(floor, banned_set)):
                     chip.set_state("avoid")
-                chip.state_changed.connect(lambda *_: self.changed.emit())
+                chip.state_changed.connect(
+                    lambda _n, _s, fl=floor, raw=pack: self._on_tile(fl, raw))
                 flow.addWidget(chip)
                 self._chips[floor][pack] = chip
             self._stack.addWidget(page)
+
+        self._order = {None: self._prioritised(prior_global), **{
+            floor: self._prioritised(prior.get(floor))
+            for floor in self._floor_order}}
 
         # Land on the Global tab.
         self._show_index(0)
@@ -2339,26 +2373,39 @@ class FloorPacks(QWidget):
         self._stack.setCurrentIndex(idx)
         self._stack.updateGeometry()
 
+    @staticmethod
+    def _prioritised(picks) -> list:
+        return [pack for pack, st in (picks or {}).items() if st == "priority"]
+
+    def _picks(self, floor) -> dict:
+        chips = self._global_chips if floor is None else self._chips[floor]
+        out = {pack: "priority" for pack in self._order.get(floor, ())
+               if pack in chips and chips[pack].state() == "priority"}
+        out.update((pack, chip.state()) for pack, chip in chips.items()
+                   if pack not in out and chip.state() != "neutral")
+        return out
+
+    def _on_tile(self, floor, pack: str):
+        """A tile clicked: a pack prioritised now goes behind the others."""
+        picks = self._prioritised(self._picks(floor))
+        self._order[floor] = [k for k in picks if k != pack] + (
+            [pack] if pack in picks else [])
+        self.changed.emit()
+
     def state(self) -> dict:
         # Per-floor picks only; the Global layer is returned by global_state().
-        return {
-            floor: {pack: chip.state()
-                    for pack, chip in chips.items()
-                    if chip.state() != "neutral"}
-            for floor, chips in self._chips.items()
-        }
+        return {floor: self._picks(floor) for floor in self._chips}
 
     def global_state(self) -> dict:
         """The Global layer: {raw_pack_key: 'priority'|'avoid'} for packs the
         user set on the Global tab. Applies to every floor the pack appears
         on, unless a floor tab overrides it."""
-        return {pack: chip.state()
-                for pack, chip in self._global_chips.items()
-                if chip.state() != "neutral"}
+        return self._picks(None)
 
     def reset(self):
         """Every pick back to neutral, floor and Global, so a loaded setup
         starts from nothing rather than over the last one's picks."""
+        self._order = {}
         for chips in [self._global_chips] + list(self._chips.values()):
             for chip in chips.values():
                 if chip.state() != "neutral":
@@ -2385,6 +2432,7 @@ class FloorPacks(QWidget):
             chip = self._global_chips.get(pack)
             if chip is not None and st in ("priority", "avoid", "neutral"):
                 chip.set_state(st)
+        self._order[None] = self._prioritised(saved)
 
     def apply_state(self, saved: dict):
         """Restore selections from a saved state() dict. Floor keys may be
@@ -2403,3 +2451,4 @@ class FloorPacks(QWidget):
                 chip = chips.get(pack)
                 if chip is not None and st in ("priority", "avoid", "neutral"):
                     chip.set_state(st)
+            self._order[floor] = self._prioritised(packs)

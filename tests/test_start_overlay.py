@@ -4,7 +4,7 @@ Start now / Cancel buttons and the coordinator all agree on one pending
 start."""
 
 import pytest
-from PySide6.QtCore import QObject, QTimer
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QWidget
 
 from gui_v2 import run_coordinator as RC
@@ -27,7 +27,6 @@ _SAIKAI = {
     "gift_search": ["Spiderweb Entangled in Red"],
     "market_gifts_saikai": {"buy": list("abcdef"), "fuse": ["a", "b"],
                             "enhance1": [], "enhance2": ["a", "c", "d", "e"]},
-    "market_controls": {"default_market_workflow": True},
     "skill_replace": {"active": ["Ryōshū"]},
     "behaviour": {"bonus": True, "restart": True, "pack_search": True,
                   "altf4": False, "claim_on_defeat": False},
@@ -45,11 +44,11 @@ def test_saikai_summary_reads_like_the_run_that_will_happen():
     assert rows["Difficulty"] == "Normal, then Hard from floor 4"
     assert rows["Retries on defeat"] == "Unlimited"
     assert rows["Team keyword"] == "Poise"
-    assert rows["Market"] == "Custom: buy 6, fuse 2, uptie 4"
+    assert rows["Market"] == "Swap, Buy 6, Fuse 2, Enhance 4"
     assert rows["Skill replacement"] == "Ryōshū"
     assert rows["Pack search"] == "The run's own packs, 3 refreshes"
     # A pack set on two floors is one pack, not two.
-    assert rows["Packs"] == "1 prioritised, 2 avoided"
+    assert rows["Packs"] == "1 picked, 2 avoided"
     assert rows["Switched on"] == "Claim bonus, Restart on failure"
     assert rows["Mouse"] == "110% speed, Safe profile"
 
@@ -67,7 +66,6 @@ def test_standard_run_summary():
         "custom_run": False, "custom_strategy": SAIKAI_LABEL,   # ignored
         "difficulty": "Hard", "run_count": 3, "retry_count": 2,
         "pack_refreshes": 1, "gift_search": [],
-        "market_controls": {"default_market_workflow": True},
         "teams": [{"name": "Burn", "affinities": ["Burn", "Wrath"]},
                   {"name": "Poise", "affinities": ["Poise"]}],
         "behaviour": {"pack_search": False},
@@ -77,9 +75,23 @@ def test_standard_run_summary():
     assert rows["Difficulty"] == "Hard"
     assert rows["Retries on defeat"] == "2"
     assert rows["Team rotation"] == "Burn (Burn, Wrath), Poise (Poise)"
-    assert rows["Market"] == "Default workflow"
+    assert rows["Market"] == "Swap, Heal, Buy 23, Fuse 6, Enhance 7"    # the starter tags
+    shared = dict(md, market_controls={"own_keywords": True})
+    assert _rows(R.md_summary(shared))["Market"] == (
+        "Swap, Heal, Buy 23, Fuse 6, Enhance 7 (each run only its own team's)")
+    heal_last = dict(shared, market_actions={"normal": ["buy", "heal"]})
+    assert _rows(R.md_summary(heal_last))["Market"] == (
+        "Buy 23 (each run only its own team's), Heal")
+    none = {"buy": [], "fuse": [], "enhance2": []}
+    assert _rows(R.md_summary(dict(md, market_gifts=none)))["Market"] == "Swap, Heal, no gifts tagged"
+    own = dict(md, market_gifts={**none, "buy": ["a"], "enhance1": ["a", "b"], "enhance2": ["c"]})
+    for actions, words in ((["enhance", "buy", "enhance"], "Enhance 3, Buy 1, Enhance 3"),
+                           (["fuse"], "No gifts tagged"),
+                           ([], "Nothing, every shop is left right away")):
+        own["market_actions"] = {"normal": actions, "saikai": ["buy"]}
+        assert _rows(R.md_summary(own))["Market"] == words
     assert rows["Skill replacement"] == "Off"
-    assert rows["Pack search"] == "No floor configured, 1 refresh"
+    assert rows["Pack search"] == "No floor set up, 1 refresh"
     assert rows["Switched on"] == "Nothing"
     assert "Mouse" not in rows                  # no app settings given
 
@@ -155,6 +167,7 @@ class _Controller:
 class _Coord(QObject):
     """RunCoordinator's countdown methods on a bare object: building the real
     coordinator would register global hotkeys and start the Discord bot."""
+    state_changed = Signal()
 
     def __init__(self, host):
         super().__init__()
@@ -189,7 +202,7 @@ class _Coord(QObject):
         self.fired.append("stop")
 
 
-for _name in ("_arm_button_start", "_pending_summary", "_open_start_overlay",
+for _name in ("_arm_button_start", "_settle", "_pending_summary", "_open_start_overlay",
               "_apply_arming", "_on_countdown_tick", "_fire_pending_start",
               "_cancel_countdown", "_toggle_md", "_toggle_lux",
               "_hollow_fallback_ok", "_custom_run_ok", "_custom_team_prompt"):
@@ -216,6 +229,24 @@ def coord(monkeypatch):
 
 def _arm(c, kind="md"):
     c._arm_button_start(lambda: c.fired.append(kind), c._md, kind)
+
+
+@pytest.fixture(params=["voxel", "legacy"])
+def skin(request):
+    from gui_v2 import skins
+    skins._apply(request.param)
+    yield request.param
+    skins._apply(skins.VOXEL)
+
+
+def _texts(ov):
+    """[(text, size)] of the summary in the window, in either look."""
+    from PySide6.QtWidgets import QLabel
+    if ov._sheet is None:
+        return [(w.text(), w.font().pointSizeF())
+                for w in ov.findChildren(QLabel)]
+    return [(op[2], op[3].pixelSize())
+            for op in ov._sheet._head + ov._sheet._body if len(op) == 7]
 
 
 def test_pressing_start_opens_the_overlay_at_ten(coord):
@@ -268,12 +299,12 @@ def test_a_run_that_cannot_be_built_reports_now_not_after_the_wait(
     assert not coord._countdown_timer.isActive() and coord.fired == []
 
 
-def test_luxcavation_gets_its_own_title_and_rows(coord):
+def test_luxcavation_gets_its_own_title_and_rows(skin, coord):
     _arm(coord, "exp")
     ov = coord._start_overlay
     assert ov.isVisible()
-    from PySide6.QtWidgets import QLabel
-    texts = {w.text() for w in ov.findChildren(QLabel)}
+    texts = {text for text, _size in _texts(ov)}
+    assert "EXP Luxcavation" in texts
     assert "Stage" in texts and "Strategy" not in texts
 
 
@@ -339,6 +370,65 @@ def test_pending_never_schedules_the_capture_probe(monkeypatch):
     ov.set_pending({"title": "Mirror Dungeon"}, 10)
     assert ov.isVisible() and not ov._probe_scheduled
     ov.clear_pending()
+    destroy(ov)
+
+
+@pytest.mark.parametrize("size", ((1920, 1080), (1366, 768), (1280, 720)))
+@pytest.mark.parametrize("key", ("hollow", "saikai", "mao"))
+def test_a_presets_panel_stays_inside_the_game_window(monkeypatch, key, size):
+    # A 1080p screen at 150% scaling is a 1280x720 window here.
+    from gui_v2 import mirror_dungeon_page as M
+    from gui_v2 import overlay as O
+    from gui_v2 import presets as P
+    from PySide6.QtGui import QImage, QPainter
+    store = {}
+    for mod in (M, P):
+        monkeypatch.setattr(mod, "load_section", lambda n: store.get(n, {}))
+        monkeypatch.setattr(mod, "save_section", store.__setitem__)
+    page = M.MirrorDungeonPage()
+    P.apply(key, page._defaults)
+    page._restore_state()
+    team, = P.get(key)["teams"].values()
+    md = dict(page.state(), **{"%s_order" % key: team["order"],
+                               "%s_exclude" % key: team["exclude"],
+                               "%s_status" % key: team["keyword"]})
+    destroy(page)
+    ov = O.RunOverlay(preview=True)
+    ov.resize(*size)
+    ov._pending = {"summary": R.md_start(md, {"mouse_speed": 100}),
+                   "remaining": 10, "cancel_key": "F2"}
+    image = QImage(size[0], size[1], QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    ov._paint_pending(painter)
+    painter.end()
+    middle = size[0] // 2
+    assert image.pixelColor(middle, size[1] // 2).alpha() > 200
+    for y in (0, size[1] - 1):
+        assert image.pixelColor(middle, y).alpha() == 0
+    destroy(ov)
+
+
+def test_a_panel_too_tall_for_any_width_keeps_its_countdown(monkeypatch):
+    from gui_v2 import overlay as O
+    from PySide6.QtGui import QImage, QPainter
+    ov = O.RunOverlay(preview=True)
+    ov.resize(800, 450)
+    ov._pending = {"summary": {"title": "Mirror Dungeon", "sections": [
+        ("RUN", [("Row %d" % i, "value") for i in range(40)])]},
+        "remaining": 10, "cancel_key": "F2"}
+    seen = []
+    real = ov._pending_rows
+    monkeypatch.setattr(ov, "_pending_rows", lambda p, s, x, y, w: (
+        seen.append((p, y, w)) or real(p, s, x, y, w)))
+    image = QImage(800, 450, QImage.Format.Format_ARGB32)
+    image.fill(0)
+    painter = QPainter(image)
+    ov._paint_pending(painter)
+    painter.end()
+    drawn = [(y, w) for p, y, w in seen if p is not None]
+    assert len(drawn) == 1 and drawn[0][1] == 800 - 40 - 48
+    assert drawn[0][0] > 24 + 14 + 10
     destroy(ov)
 
 
@@ -408,37 +498,39 @@ def test_start_summary_carries_the_run_type_and_the_gifts():
     assert market["names"] == list("abcdef") and market["named"] is False
 
 
-def test_a_standard_run_on_the_default_market_shows_no_market_art():
-    md = {"custom_run": False, "gift_search": [],
-          "market_controls": {"default_market_workflow": True}}
+def test_a_standard_run_without_tags_shows_no_market_art():
+    md = {"custom_run": False, "gift_search": []}
     start = R.md_start(md)
     assert start["subtitle"] == "Standard run"
     assert [g["caption"] for g in start["gifts"]] == ["GIFT SEARCH"]
     assert start["gifts"][0]["names"] == []
+    # Only what the shop's actions touch is shown.
+    md.update(market_gifts={"buy": ["a"], "fuse": ["b"], "keep_fuse": ["c"]},
+              market_actions={"normal": ["fuse"]})
+    assert R.md_start(md)["gifts"][1]["names"] == ["b"]
     assert R.lux_start("exp", {})["gifts"] == []
 
 
 def test_the_run_type_is_the_largest_text_on_the_panel(coord):
-    from gui_v2.voxel import PixelLabel
-    from gui_v2.skins import is_voxel
     _arm(coord)
-    ov = coord._start_overlay
-    if not is_voxel():
-        pytest.skip("pixel sizes only apply to the voxel skin")
-    labels = ov.findChildren(PixelLabel)
-    title = next(l for l in labels if l.text() == "MIRROR DUNGEON")
-    assert title._pixel == max(l._pixel for l in labels)
-    assert title._pixel > ov._count._pixel
-    # Square brackets are not in the pixel face; the subtitle uses round ones.
-    assert any(l.text() == "SAIKAI (RYOSHU)" for l in labels)
+    texts = dict(_texts(coord._start_overlay))
+    title = texts.pop("Mirror Dungeon")
+    assert title > max(texts.values())
+    assert texts[SAIKAI_LABEL] > texts["Runs"]
 
 
-def test_gift_art_is_shown_for_the_chosen_gifts(coord):
+def test_gift_art_is_shown_for_the_chosen_gifts(skin, coord):
     from PySide6.QtWidgets import QLabel
     from gui_v2 import start_overlay as SO
     assert SO.gift_pixmap("Spiderweb Entangled in Red", SO.GIFT_TILE) is not None
     assert SO.gift_pixmap("No Such Gift", SO.GIFT_TILE) is None
     _arm(coord)
+    if skin == "voxel":
+        ops = coord._start_overlay._sheet._body
+        art = [op[2] for op in ops if len(op) == 3]
+        assert art and not any(img.isNull() for img in art)
+        assert any(len(op) == 4 for op in ops)      # one without art: a frame
+        return
     labels = coord._start_overlay.findChildren(QLabel)
     art = [l for l in labels if l.toolTip() == "Spiderweb Entangled in Red"]
     assert art and art[0].pixmap() is not None and not art[0].pixmap().isNull()

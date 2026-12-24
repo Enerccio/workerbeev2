@@ -347,17 +347,20 @@ def test_everyday_names_still_work_while_titles_are_seasonal(monkeypatch):
     from gui_v2 import search_index, themes
     from tests.conftest import destroy
     _quiet(monkeypatch.setattr)
-    seasonal.force(seasonal.HALLOWEEN)
+    word = "Jolly"
+    seasonal.force(seasonal.JOLLYBEE)
     try:
         from gui_v2.main_ui import MainUI
         ui = MainUI()
         index = search_index.build(ui)
         hit = index.search("mirror dungeon").direct[0].feature
         assert hit.id == "mirror_dungeon:mirror dungeon"
-        assert hit.title == "EVIL Dungeon"
-        assert index.search("evil dungeon").direct[0].feature.id == hit.id
+        assert hit.title == word + " Dungeon"
+        found = index.search(word.lower() + " dungeon").direct[0].feature
+        assert found.id == hit.id
         start = index.search("start mirror dungeon").direct
-        assert any(h.feature.title == "Start EVIL Dungeon" for h in start)
+        assert any(h.feature.title == "Start %s Dungeon" % word
+                   for h in start)
         destroy(ui)
     finally:
         seasonal.force("off")
