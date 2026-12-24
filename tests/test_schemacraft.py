@@ -467,11 +467,12 @@ def test_decline_is_scrolled_to_when_it_is_not_in_sight(monkeypatch, tmp_path):
     monkeypatch.setattr(S, "_wait", lambda *a: None)
     monkeypatch.setattr(S.gui, "scroll", scrolls.append)
     run.on_event(img)
-    assert not taps and len(scrolls) == 1 and scrolls[0] < 0
+    assert not taps and 3 <= len(scrolls) <= 5 and set(scrolls) == {-1}
+    scrolls.clear()
     _paste(img, "consequence", 1198, 780)
     _paste(img, "evdecline", 1304, 810)
     run.on_event(img)
-    assert len(scrolls) == 1 and abs(taps[0][1] - 778) < 12
+    assert not scrolls and abs(taps[0][1] - 778) < 12
 
 
 class _Limit:
@@ -948,6 +949,7 @@ def test_the_final_boss_is_the_one_that_was_set(monkeypatch, tmp_path, boss, y):
     monkeypatch.setattr(S, "gui", type("G", (), {"scroll": staticmethod(rolls.append)}))
     monkeypatch.setattr(S, "win_moveTo", lambda *a: None)
     monkeypatch.setattr(S, "_wait", lambda s: None)
+    monkeypatch.setattr(S, "frame", _canvas)
     monkeypatch.setattr(v, "boss_choices", lambda _img: ([222, 467, 681], 838))
     monkeypatch.setattr(v, "boss_confirm", lambda _img, at: taps and (1733, at - 20) or None)
     run.on_event(None)
@@ -1296,3 +1298,218 @@ def test_sanity_is_saved_while_all_is_well(monkeypatch, tmp_path):
         run.kind = v.BOSS
         run._use_ego(None)
     assert asked == [(False, True), (False, False)]
+
+
+@pytest.mark.parametrize("y", (40, 148))
+def test_the_pack_choice_is_known_with_its_title_at_either_height(y):
+    img = _canvas()
+    _paste(img, "packchoice", 76, y)
+    assert v.scene(img) == "packchoice"
+
+
+@pytest.mark.parametrize("moved", (0, v.MOVED_UP))
+def test_the_gain_is_read_where_it_is_before_and_after_the_update(monkeypatch, moved):
+    x, y, w, h = v.CRAFTPOWER_GAIN
+    monkeypatch.setattr(v, "read_number", lambda _f, at, colour, *_: 24 if (
+        at, colour) == ((x, y - moved, w, h), "red") else None)
+    assert v.craftpower_change(None) == -24
+
+
+@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("limit, blocks, most", ((1, False, 7), (1, True, 11), (2, False, 8)))
+def test_the_cards_are_rated_by_what_each_click_changes(monkeypatch, tmp_path, limit, blocks, most, seed):
+    """A pack where a click on a card too many switches to it, or does nothing."""
+    cards = [(400, "id"), (650, "id"), (900, "id"), (1200, "ego"), (1450, "ego")]
+    worth = {400: 9, 650: 25, 900: -4, 1200: 12, 1450: 3}
+    chosen, clicks = [], []
+
+    def tap(at, *_a, **_k):
+        x = at[0]
+        clicks.append(x)
+        if x in chosen:
+            chosen.remove(x)
+            return
+        same = [c for c in chosen if (c < 1100) == (x < 1100)]
+        if len(same) >= limit:
+            if blocks:
+                return
+            chosen.remove(same[0])
+        chosen.append(x)
+
+    run, _taps = _run(monkeypatch, tmp_path, None)
+    monkeypatch.setattr(S, "_tap", tap)
+    monkeypatch.setattr(S, "_wait", lambda _s: None)
+    monkeypatch.setattr(S, "_until", lambda done, _s: done(None))
+    monkeypatch.setattr(v, "card_chosen", lambda _f, x: x in chosen)
+    monkeypatch.setattr(v, "card_replaces", lambda *_: False)
+    monkeypatch.setattr(v, "team_room", lambda *_: 0)
+    monkeypatch.setattr(v, "craftpower_change", lambda _f: sum(worth[c] for c in chosen))
+    S.random.seed(seed)
+    run._rate(None, cards)
+    assert run.pack["gains"] == worth
+    assert set(chosen) <= {650, 1200} and run.switches is not blocks
+    assert len(clicks) <= most
+    if not blocks:
+        assert limit == 2 or set(chosen) == {650, 1200}
+
+
+@pytest.mark.parametrize("title, shift", ((180, 0), (72, v.MOVED_UP)))
+def test_the_sliver_buttons_are_found_in_both_layouts(monkeypatch, tmp_path, title, shift):
+    img = _canvas()
+    _paste(img, "respite", 80, title)
+    assert v.scene(img) == "respite"
+    x, y = S.SLIVERS[0][1]
+    img[y + shift - 16:y + shift + 16, x - 90:x + 90] = (120, 30, 20)
+    run, taps = _run(monkeypatch, tmp_path, img)
+    assert run._spend_slivers(img) is True and taps == [(x, y + shift)]
+
+
+@pytest.mark.parametrize("size", (1, 0.8))
+def test_the_elite_rewards_are_found_in_both_sizes(size):
+    img = _canvas()
+    for name, x in (("recruit", 690), ("upgrade", 1105), ("decline", 1484)):
+        tpl = cv2.resize(v.template(name), None, fx=size, fy=size, interpolation=cv2.INTER_AREA)
+        img[292:292 + tpl.shape[0], x:x + tpl.shape[1]] = tpl
+        at = v.elite_option(img, name)
+        assert at and abs(at[0] - x - tpl.shape[1] / 2) < 4
+
+
+def test_offers_that_cannot_be_read_leave_a_picture(monkeypatch, tmp_path):
+    run, taps = _run(monkeypatch, tmp_path, _canvas())
+    kept = []
+    monkeypatch.setattr(S, "_wait", lambda _s: None)
+    monkeypatch.setattr(S, "_keep_picture", lambda: kept.append(1) or "p.png")
+    monkeypatch.setattr(run, "_press", lambda *_: True)
+    run.on_temptation(None)
+    assert kept == [1] and taps == [(1530, 650)]
+
+
+@pytest.mark.parametrize("start, down, seen_at, end, most", (
+    (0, True, 99, 12, 20), (12, True, 99, 12, 8), (12, False, 99, 0, 20),
+    (0, True, 6, None, 9), (8, True, 6, 8, 0)))
+def test_scrolling_ends_at_the_choice_or_the_end(monkeypatch, start, down, seen_at, end, most):
+    """A list 12 notches long, which springs back when pushed past its end."""
+    page = np.random.default_rng(1).integers(0, 255, (2400, 1920, 3), np.uint8)
+    at, moves, turns = [start], [], []
+
+    def scroll(n):
+        turns.append(n)
+        at[0] -= n
+
+    def picture():
+        y = 40 * at[0] + 200
+        at[0] = min(12, max(0, at[0]))      # sprung back by the next look
+        return page[y:y + 1080]
+    monkeypatch.setattr(S, "gui", type("G", (), {"scroll": staticmethod(scroll)}))
+    monkeypatch.setattr(S, "win_moveTo", lambda *a: moves.append(a))
+    monkeypatch.setattr(S, "_wait", lambda s: None)
+    monkeypatch.setattr(S, "frame", picture)
+    S._scroll_until(down, lambda: at[0] >= seen_at)
+    assert at[0] == end or end is None and 6 <= at[0] <= 9
+    assert len(moves) == 1 and len(turns) <= most and set(turns) <= {-1 if down else 1}
+
+
+def test_the_marker_is_found_as_it_is_since_the_update():
+    img = _canvas()
+    img[:] = 90
+    icon = cv2.resize(v.template("finalboss"), None, fx=1.65, fy=1.65)
+    y, x = 664, 389
+    area = img[y:y + icon.shape[0], x:x + icon.shape[1]]
+    area[:] = (0.55 * icon + 0.45 * area).astype(np.uint8)
+    right, down = v.final_boss_way(img)
+    assert right < -0.9 and 0.2 < down < 0.4
+
+
+@pytest.mark.parametrize("rest, hint, die, step", (
+    (True, None, 3, (-1, 0)), (True, (-0.9, 0.3), 1, (-1, 0)), (True, (-0.9, 0.3), 3, (-1, 0)),
+    (False, (-0.9, 0.3), 3, (-1, 0)), (False, (0.9, 0.1), 1, (1, 0)), (False, None, 1, (1, 0))))
+def test_an_unseen_boss_is_looked_for_past_the_respite(rest, hint, die, step):
+    """An elite to the right; to the left, back over a cleared node, a respite
+    too low to be in sight."""
+    view = _map((960, 533), {(-1, 0): v.CLEARED, (1, 0): v.OPEN})
+    view.edges = {frozenset(((0, 0), n)) for n in ((-1, 0), (1, 0))}
+    board = v.Board()
+    board.update(view)
+    board.nodes.update({(-1, 1): v.CLEARED, (-1, 2): v.WAITING})
+    board.edges |= {frozenset(((-1, 0), (-1, 1))), frozenset(((-1, 1), (-1, 2)))}
+    if rest:
+        board.rests.add((-1, 2))
+    board.hint = hint
+    assert board.choose(view, 4, 2, die) == step
+
+
+@pytest.mark.parametrize("kind, used", (("fight", 0), ("elite", 1), (None, 1)))
+def test_the_kind_of_fight_is_known_after_a_restart(monkeypatch, tmp_path, kind, used):
+    _run(monkeypatch, tmp_path, None)
+    board = v.Board()
+    board.heading = kind
+    S.save_progress(4, board, (1, 0))
+    run, taps = _run(monkeypatch, tmp_path, None)
+    assert run.kind == kind
+    monkeypatch.setattr(v, "losing", lambda _img: False)
+    monkeypatch.setattr(v, "winning", lambda _img: False)
+    monkeypatch.setattr(v, "staggered", lambda _img: 0)
+    monkeypatch.setattr(v, "health", lambda _img: (0.9, 0.9))
+    monkeypatch.setattr(v, "scene", lambda _img: "battle")
+    monkeypatch.setattr(v, "ego_ready", lambda *_: [(400, 960, 1)])
+    monkeypatch.setattr(S, "win_moveTo", lambda *_: None)
+    run._use_ego(None)
+    assert len(taps) == used
+
+
+@pytest.mark.parametrize("lost, free", ((0, False), (1, False), (2, True)))
+def test_the_last_try_goes_all_out(monkeypatch, tmp_path, lost, free):
+    _run(monkeypatch, tmp_path, None)
+    board = v.Board()
+    board.heading, board.lost = v.BOSS, lost
+    S.save_progress(4, board, (1, 0))
+    run, _taps = _run(monkeypatch, tmp_path, None)
+    asked = []
+    for name, value in (("losing", False), ("winning", False), ("staggered", 0),
+                        ("health", (0.9, 0.9)), ("scene", "battle")):
+        monkeypatch.setattr(v, name, lambda *_, value=value: value)
+    monkeypatch.setattr(v, "ego_ready", lambda _img, *how: asked.append(how) or [])
+    run._use_ego(None)
+    assert asked == [(free, not free)]
+
+
+def test_lost_tries_are_counted_until_the_next_node(monkeypatch, tmp_path):
+    run, _taps = _run(monkeypatch, tmp_path, None)
+    monkeypatch.setattr(v, "find", lambda *_a, **_k: (1300, 990))
+    run.on_report(None)
+    run.on_report(None)             # the click did not get through
+    assert run.board.lost == 1
+    run.retries = 0                 # the fight did start
+    run.on_report(None)
+    assert run.board.lost == 2 and S.load_progress()[1].lost == 2
+
+
+@pytest.mark.parametrize("pending, waited", (((1, 0), 600), (None, 45)))
+def test_a_fight_that_hangs_is_waited_for(monkeypatch, tmp_path, pending, waited):
+    run, _taps = _run(monkeypatch, tmp_path, _canvas())
+    run.pending, clock = pending, [0.0]
+    monkeypatch.setattr(S.time, "time", lambda: clock[0])
+    monkeypatch.setattr(S, "_wait", lambda _s: clock.__setitem__(0, clock[0] + 1))
+    monkeypatch.setattr(S, "gui", type("G", (), {
+        "getActiveWindowTitle": staticmethod(lambda: S.p.LIMBUS_NAME),
+        "PauseException": S.gui.PauseException}))
+    monkeypatch.setattr(S, "now", type("N", (), {"button": staticmethod(lambda *_a, **_k: False)}))
+    monkeypatch.setattr(v, "scene", lambda _img: None)
+    monkeypatch.setattr(run, "speed_up", lambda: False)
+    monkeypatch.setattr(S, "_keep_picture", lambda: "p.png")
+    with pytest.raises(S.UnknownScreen):
+        S.play(run)
+    assert waited < clock[0] < waited + 5
+
+
+@pytest.mark.parametrize("ago, won", ((5, 3), (300, 4)))
+def test_a_lost_last_try_is_not_a_win_after_a_flicker(monkeypatch, tmp_path, ago, won):
+    run, _taps = _run(monkeypatch, tmp_path, None)
+    monkeypatch.setattr(S.p, "RUN_BATTLES_WON", 4, raising=False)
+    monkeypatch.setattr(S.p, "RUN_BATTLES_LOST", 0, raising=False)
+    monkeypatch.setattr(S, "_keep_picture", lambda: None)
+    monkeypatch.setattr(v, "read_number", lambda *_: None)
+    monkeypatch.setattr(v, "find", lambda _f, name, *_a, **_k: (143, 122) if name == "failed" else None)
+    run.counted_won, run.won_at = False, S.time.time() - ago
+    run.on_final(None)
+    assert S.p.RUN_BATTLES_WON == won

@@ -76,7 +76,9 @@ def find_all(frame, name, region=(0, 0, 1920, 1080), conf=0.75, scale=1.0):
 
 
 # --- which screen is this ------------------------------------------
-# (scene, template, region). The order matters where two could match.
+# (scene, template, region). The order matters where two could match. The game's
+# update of 24 December 2026 moved the row with the titles up by 108: the
+# regions of those reach over both places.
 _SCENES = (
     ("unclaimed",   "unclaimed",   (690, 340, 540, 90)),
     ("swap",        "swap",        (980, 750, 220, 110)),
@@ -84,13 +86,13 @@ _SCENES = (
     ("forfeit",     "forfeit",     (600, 460, 360, 90)),
     ("final",       "final",       (20, 20, 260, 80)),
     ("report",      "report",      (30, 20, 400, 100)),
-    ("elite",       "elite",       (40, 140, 420, 90)),
+    ("elite",       "elite",       (40, 32, 420, 198)),
     ("sinnerpacks", "sinnerpacks", (640, 60, 420, 90)),
     ("schemaclear", "schemaclear", (40, 60, 600, 90)),
-    ("respiteup",   "respiteup",   (340, 105, 260, 100)),
+    ("respiteup",   "respiteup",   (340, 0, 260, 205)),
     ("exchange",    "exchange",    (800, 290, 390, 70)),       # E.G.O slivers for others
-    ("respite",     "respite",     (50, 160, 230, 100)),
-    ("packchoice",  "packchoice",  (50, 125, 400, 90)),
+    ("respite",     "respite",     (50, 52, 230, 208)),
+    ("packchoice",  "packchoice",  (50, 15, 400, 200)),      # at either of two heights
     ("packopen",    "packrates",   (100, 830, 220, 70)),
     ("startteam",   "startteam",   (160, 20, 320, 90)),
     ("prebattle",   "tobattle",    (1590, 920, 250, 100)),
@@ -105,10 +107,10 @@ _SCENES = (
     ("event",       "acquire",     (1120, 60, 240, 780)),
     ("event",       "evdecline",   (1210, 60, 210, 780)),
     ("title",       "title",       (820, 790, 280, 90)),
-    ("upslivers",   "upslivers",   (400, 135, 260, 85)),      # who gets the 3 slivers
-    ("spend",       "spendall",    (205, 165, 80, 62)),       # what to spend slivers on
-    ("useslivers",  "useslivers",  (260, 110, 260, 90)),       # who is uptied with them
-    ("temptation",  "temptation",  (60, 165, 280, 85)),       # offers for rolls
+    ("useslivers",  "useslivers",  (260, 2, 260, 198)),       # who is uptied with them
+    ("upslivers",   "upslivers",   (400, 27, 260, 193)),      # who gets the 3 slivers
+    ("spend",       "spendall",    (205, 57, 80, 170)),       # what to spend slivers on
+    ("temptation",  "temptation",  (60, 57, 280, 193)),       # offers for rolls
     ("tutorial",    "helpback",    (84, 24, 120, 92)),         # the first time of anything
 )
 
@@ -212,11 +214,14 @@ WEEKLY_MENU = (1640, 155, 100, 36)      # "229" of 229/1000
 WEEKLY_FINAL = (1108, 95, 40, 32)       # "570" of 570/1000
 CRAFTPOWER = (985, 148, 85, 36)
 CRAFTPOWER_GAIN = (1038, 132, 40, 20)
+MOVED_UP = 108          # both are this much higher since the update
 
 
 def craftpower(frame):
     """Craftpower on the open pack: with the chosen cards, when any is chosen."""
-    return read_number(frame, CRAFTPOWER, "blue")
+    x, y, w, h = CRAFTPOWER
+    above = read_number(frame, (x, y - MOVED_UP, w, h), "blue")
+    return read_number(frame, CRAFTPOWER, "blue") if above is None else above
 
 
 def rolls_left(frame):
@@ -363,13 +368,28 @@ def _bosses(frame, scale):
     return out
 
 
+def _redness(img):
+    """What is red in it; the greys the marker shines through drop out."""
+    b, g, r = (img[:, :, i].astype(np.int16) for i in range(3))
+    return np.clip(r - np.maximum(b, g), 0, 255).astype(np.float32)
+
+
 def final_boss_way(frame):
     """(right, down) to the final boss, of length 1, by the marker that shows
-    where it is from the middle of the map; None when there is none."""
-    at = find(frame, "finalboss", (100, 100, 1720, 760), 0.65)
-    if at is None:
+    where it is from the middle of the map; None when there is none. It pulses,
+    so one look can miss it. Since the update it is larger and half clear."""
+    area, x0, y0 = _crop(frame, (100, 100, 1720, 760))
+    red, icon, best = _redness(area), _redness(template("finalboss")), (0.65, None)
+    for scale in (1.0, 1.65):
+        tpl = cv2.resize(icon, None, fx=scale, fy=scale)
+        res = np.nan_to_num(cv2.matchTemplate(red, tpl, cv2.TM_CCOEFF_NORMED),
+                            nan=0.0, posinf=0.0, neginf=0.0)
+        _, score, _, (x, y) = cv2.minMaxLoc(res)
+        if score > best[0]:
+            best = score, (x0 + x + tpl.shape[1] // 2, y0 + y + tpl.shape[0] // 2)
+    if best[1] is None:
         return None
-    way = np.array((at[0] - 960, at[1] - 533))
+    way = np.array((best[1][0] - 960, best[1][1] - 533))
     return tuple(float(c) for c in way / max(1, np.linalg.norm(way)))
 
 
@@ -452,9 +472,11 @@ def read_map(frame):
             continue
         for state, density, share in layers:
             got, px, py = _near(density, x - x0, y - y0)
-            if got < share or state == WAITING and x < 250:
-                continue            # the ragged edge has the grey of a node
+            if got < share:
+                continue
             around = (px + x0 - 60, py + y0 - 60, 120, 120)
+            if state == WAITING and x < 250 and not _icon(frame, around, scale):
+                continue            # the ragged edge has the grey of a node
             if state != BOSS and find(frame, "boss", around, 0.55, scale):
                 state = BOSS
             view.nodes[node], view.at[node] = state, (px + x0, py + y0)
@@ -510,6 +532,8 @@ class Board:
         self.partial = False    # begun in the middle: there may be more
         self.elites = set()     # where an elite was seen
         self.rests = set()      # and a respite: upgrades without a fight
+        self.heading = None     # the kind of node last gone to
+        self.lost = 0           # tries of the fight there
         self.hint = None        # which way the final boss is, see final_boss_way
         self.over = 0           # levels the enemies gained by rolls over the limit
 
@@ -554,7 +578,8 @@ class Board:
         return {"train": self.train, "nodes": [[*n, s] for n, s in self.nodes.items()],
                 "edges": [sorted(e) for e in self.edges], "ends": sorted(self.ends),
                 "nothing": sorted(self.nothing), "elites": sorted(self.elites),
-                "rests": sorted(self.rests),
+                "rests": sorted(self.rests), "heading": self.heading,
+                "lost": self.lost,
                 "visits": [[*n, k] for n, k in self.visits.items()],
                 "done": self.done, "partial": self.partial, "over": self.over}
 
@@ -568,6 +593,8 @@ class Board:
         board.nothing = {tuple(e) for e in data["nothing"]}
         board.elites = {tuple(e) for e in data.get("elites", ())}
         board.rests = {tuple(e) for e in data.get("rests", ())}
+        board.heading = data.get("heading")
+        board.lost = data.get("lost", 0)
         board.visits = {(c, r): k for c, r, k in data["visits"]}
         board.done, board.partial = data["done"], data["partial"]
         board.over = data.get("over", 0)
@@ -704,6 +731,23 @@ class Board:
         if best is not None and to.get(steps[best], far) < to.get(self.train, far):
             return best
 
+    def _to_unseen_boss(self, view, reach, die):
+        """The step to where the boss should be while it is not in sight: it
+        stands next to a respite; else the way its marker shows, also back
+        over cleared nodes. None when neither tells."""
+        here, (tc, tr) = self.distances(self.train), self.train
+        right, down = self.hint or (0, 0)
+        ahead = {n: (n[0] - tc) * right + (n[1] - tr) * down
+                 for n in self.uncleared() if n in here}
+        rests = [n for n in ahead if n in self.rests and ahead[n] >= 0]
+        if rests:
+            goal = min(rests, key=lambda n: (here[n], n))
+        else:
+            goal = max(ahead, key=lambda n: (round(ahead[n], 2), -here[n], n), default=None)
+            if goal is None or ahead[goal] < 0.3:
+                return None
+        return self._toward(view, reach, goal, die)
+
     def choose(self, view, schema, rolls, die=1):
         """Where to go on this roll: a node of the view, relative to the
         train, or None when nothing can be reached. `rolls` is what is left
@@ -731,6 +775,10 @@ class Board:
                 step = self._to_boss(view, reach, schema, rolls or 0, die)
             else:
                 step = self._to_clear(view, reach, schema, rolls or 0, die)
+            if step is not None:
+                return step
+        if schema > FREE_SCHEMAS and boss is None:
+            step = self._to_unseen_boss(view, reach, die)
             if step is not None:
                 return step
         picks = reach
@@ -805,8 +853,13 @@ def card_replaces(frame, x):
 
 def craftpower_change(frame):
     """What the chosen cards do to the Craftpower; 0 when nothing is shown."""
-    up = read_number(frame, CRAFTPOWER_GAIN, "green", 12, 0.7)
-    return up or -(read_number(frame, CRAFTPOWER_GAIN, "red", 12, 0.6) or 0)
+    x, y, w, h = CRAFTPOWER_GAIN
+    for at in ((x, y - MOVED_UP, w, h), CRAFTPOWER_GAIN):
+        change = read_number(frame, at, "green", 12, 0.7) \
+            or -(read_number(frame, at, "red", 12, 0.6) or 0)
+        if change:
+            return change
+    return 0
 
 
 def pack_tiers(frame):
@@ -863,6 +916,16 @@ def event_confirm(frame, title, titles):
     above = [t for t in titles if tick and t[1] < tick[1]]
     if above and max(above, key=lambda t: t[1]) == title:
         return tick[0], tick[1] + 49
+
+
+def choice_list(frame):
+    """The part of an event's screen that scrolls."""
+    return cv2.cvtColor(_crop(frame, (1200, 60, 560, 850))[0], cv2.COLOR_BGR2GRAY)
+
+
+def same_picture(a, b):
+    """Nothing scrolled between the two; a flicker does not count."""
+    return float((cv2.absdiff(a, b) > 40).mean()) < 0.01
 
 
 def boss_choices(frame):
@@ -998,6 +1061,20 @@ def ego_ready(frame, at_any_cost=False, careful=False):
             if framed(x) and framed(x + round(49 * size)):
                 out.append((x + round(25 * size), _low(950, size), slot))
     return out
+
+
+def elite_option(frame, name):
+    """Middle of the heading of that elite reward: recruit, upgrade, decline.
+    The cards are a fifth smaller since the update."""
+    cards = (50, 280, 1840, 60)
+    return find(frame, name, cards) or find(frame, name, cards, scale=0.8)
+
+
+def respite_shift(frame):
+    """How much lower the sliver buttons of the Respite are: since the update
+    its title is higher and they are lower."""
+    title = find(frame, "respite", (50, 52, 230, 208))
+    return MOVED_UP if title and title[1] < 150 else 0
 
 
 def is_lit(frame, x, y):

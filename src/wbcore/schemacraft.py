@@ -28,9 +28,10 @@ from .utils.utils import (StopExecution, close_limbus, debug_dir, gui, now,
 
 WEEKLY_LIMIT = 1000
 UNKNOWN_LIMIT = 45          # seconds on a screen that is not recognised
-UNKNOWN_IN_FIGHT = 180
+UNKNOWN_IN_FIGHT = 10 * 60  # fights hang for minutes at times, then go on
 BATTLE_LIMIT = 15 * 60      # seconds in one fight
 EVENT_SCROLLS = 6
+MOST_NOTCHES = 30               # of the wheel, to the end of any list of choices
 EGO_ANIMATIONS = 60         # seconds after which none can be left in the queue
 SAME_LIMIT = 10             # times one screen is handled without it changing
 
@@ -107,6 +108,45 @@ def _park():
         win_moveTo(random.randint(PARK[0], PARK[2]), random.randint(PARK[1], PARK[3]))
 
 
+def _scroll(down, notches):
+    """Turn the wheel a notch at a time, unevenly, the mouse resting."""
+    for _ in range(notches):
+        gui.scroll(-1 if down else 1)
+        _wait(random.uniform(0.04, 0.16))
+
+
+def _list_at_rest():
+    """The choices once they stand still: past the end they spring back."""
+    seen = v.choice_list(frame())
+    for _ in range(8):
+        _wait(random.uniform(0.15, 0.25))
+        new = v.choice_list(frame())
+        if v.same_picture(seen, new):
+            return new
+        seen = new
+    return seen
+
+
+def _scroll_until(down, there):
+    """Scroll the choices of an event until there() finds what is looked for,
+    or until that moves them no more."""
+    win_moveTo(random.randint(1450, 1600), random.randint(300, 600))
+    seen, turned, moved, still = _list_at_rest(), 0, False, 0
+    while turned < MOST_NOTCHES and not there():
+        notches = random.randint(2, 4)
+        _scroll(down, notches)
+        turned += notches
+        _wait(random.uniform(0.15, 0.35))
+        new = _list_at_rest()
+        if v.same_picture(seen, new):
+            still += 1
+            if moved or still == 2:     # the first turn may have been missed
+                return
+        else:
+            moved, still = True, 0
+        seen = new
+
+
 def _until(check, timer):
     """The first frame `check` holds for, or None when the time is up."""
     end = time.time() + timer
@@ -154,6 +194,7 @@ class Run:
     def __init__(self, stop_at_limit=True, final_boss=0):
         self.final_boss = final_boss    # 1 to 3: of the red question mark
         self.stop_at_limit = stop_at_limit
+        self.won_at = 0             # when a fight was last counted as won
         self.schema, self.board, self.pending = load_progress()
         self.loaded = True          # not yet compared with the game's map
         if self.board is None:
@@ -173,9 +214,10 @@ class Run:
         self.elite = False          # an elite reward is being chosen
         self.no_recruit = False     # not worth who would have to leave
         self.spent = []             # sliver buttons pressed in this Respite
-        self.kind = None            # of the node last gone to
+        self.kind = self.board.heading      # of the node last gone to
         self.losing = []            # the fight, at the last three looks
         self.winning = []           # the same
+        self.switches = True        # a click on a card lets go of the one before
         self.tumbling = []          # the same: one stagger leads to the next
         self.rolls = None           # left on the map, None when not known
         self.next_ego = self.used_ego = 0
@@ -242,7 +284,9 @@ class Run:
         lost = v.find(img, "failed", (30, 90, 330, 60), 0.75) is not None
         if not self.finished and not lost:
             logging.info("Schemacraft: the final boss is beaten")
-        if self.counted_won and lost and not self.finished:
+        # By the time: a screen in between can have cleared counted_won.
+        just_counted = self.counted_won or time.time() - self.won_at < 60
+        if just_counted and lost and not self.finished:
             # There is no Retry on the report of the last try to tell it by.
             p.RUN_BATTLES_WON -= 1
             p.RUN_BATTLES_LOST = int(getattr(p, "RUN_BATTLES_LOST", 0) or 0) + 1
@@ -301,6 +345,12 @@ class Run:
         die = v.die_value(img) or 1
         self.board.complete(view, die)
         self.board.hint = v.final_boss_way(img)
+        if self.board.boss() is None and self.schema > v.FREE_SCHEMAS:
+            for _ in range(5):          # it pulses
+                if self.board.hint:
+                    break
+                _wait(0.35)
+                self.board.hint = v.final_boss_way(frame())
         step = self.board.choose(view, self.schema, rolls, die)
         if step is None:
             logging.info("Schemacraft: nothing to go to on this map: %s", view.nodes)
@@ -312,7 +362,8 @@ class Run:
         if self.board.hint and self.board.boss() is None:
             logging.info("Schemacraft: the final boss is %.1f right, %.1f down",
                          *self.board.hint)
-        self.kind = view.kinds.get(step) or view.nodes[step]
+        self.kind = self.board.heading = view.kinds.get(step) or view.nodes[step]
+        self.board.lost = 0
         at = self._in_sight(view, step)
         if at is None:
             self._reset_map()
@@ -522,9 +573,12 @@ class Run:
         they are won without, unless one is being lost. Then corrosion is risked
         too. Not in a hard one either while it is being won by far. With two of
         ours staggered in it there is no waiting any more: the others get hit
-        for them and are next. Until then sanity is saved. A fight met after a restart counts as a hard one."""
+        for them and are next. Until then sanity is saved. The last
+        try of a fight goes all out from the start. A fight of unknown
+        kind counts as a hard one."""
         self.losing = [*self.losing[-2:], v.losing(img)]
-        desperate = sum(self.losing) > 1        # one look can be wrong
+        last = self.board.lost >= 2             # there is nothing to save for
+        desperate = last or sum(self.losing) > 1        # one look can be wrong
         self.winning = [*self.winning[-2:], v.winning(img)]
         if sum(self.winning) > 1:               # an animation can hide the bars
             return
@@ -532,7 +586,7 @@ class Run:
         self.tumbling = [*self.tumbling[-2:], down > 1]
         tumbling = self.kind != "fight" and sum(self.tumbling) > 1
         if self.kind == "fight" and not desperate or \
-                time.time() < self.next_ego and not tumbling:
+                time.time() < self.next_ego and not tumbling and not last:
             return
         desperate = desperate or tumbling
         careful = not desperate and not down and v.health(img)[0] > 0.7
@@ -557,6 +611,7 @@ class Run:
         if used:
             logging.info("Schemacraft: queued %d E.G.O, of %s%s", len(used), sorted(used),
                          f", {down} staggered: also below 0 sanity" if tumbling else
+                         ", last try: also below 0 sanity" if last else
                          ", losing: also below 0 sanity" if desperate else
                          ", saving sanity" if careful else "")
             self.queued.update(dict.fromkeys(used, time.time()))
@@ -583,6 +638,9 @@ class Run:
     def on_report(self, img):
         retry = v.find(img, "retry", (1240, 940, 160, 100))
         if retry and self.retries < 2:
+            if not self.retries:
+                self.board.lost += 1
+                save_progress(self.schema, self.board, self.pending)
             self.retries += 1       # back to 0 when the fight does start
             p.RUN_BATTLES_LOST = int(getattr(p, "RUN_BATTLES_LOST", 0) or 0) + 1
             logging.warning("Schemacraft: fight lost, trying again")
@@ -593,6 +651,7 @@ class Run:
         elif not self.counted_won:      # the report can be slow to close
             p.RUN_BATTLES_WON = int(getattr(p, "RUN_BATTLES_WON", 0) or 0) + 1
             self.counted_won = True     # until the results say otherwise
+            self.won_at = time.time()
             logging.info("Schemacraft: fight %d over", p.RUN_BATTLES_WON)
             if self.schema >= 5 and self.kind in (v.BOSS, None):
                 _keep_picture()
@@ -621,7 +680,7 @@ class Run:
         self._press(CONFIRM_PACK)
 
     @staticmethod
-    def _choose(x, chosen=True):
+    def _choose(x, chosen=True, tries=3):
         """Click a card until it is chosen (or not); False when it stays. A
         second click would undo the first, so not before it is sure that the
         first did nothing: the frame can be slow, or lit by the mouse."""
@@ -630,10 +689,12 @@ class Run:
 
         if done(frame()):
             return True
-        for _ in range(3):
+        for _ in range(tries):
             _tap((x, 520), 0.4, CARD)
             if _until(done, 1.2) is not None:
                 return True
+            if tries == 1:
+                break
             _park()
             if _until(done, 1.0) is not None:
                 return True
@@ -655,20 +716,43 @@ class Run:
         return table.get(self.schema, WORTH_LATER[later])
 
     def _rate(self, img, cards):
-        """What each card of the pack does to the Craftpower by itself."""
-        gains = {}
-        for x, kind in cards:
-            if self._choose(x):
-                _wait(0.35)                 # the number comes after the frame
-                gains[x] = v.craftpower_change(frame())
-                if gains[x] == 0:           # none, or not there yet
-                    _wait(0.6)
-                    gains[x] = v.craftpower_change(frame())
-                if kind == "ego" and x == cards[-1][0] and gains[x] > max(
-                        (gains[c] for c, k in cards[:-1] if k == "ego" and c in gains),
-                        default=-999):
-                    break           # the best one: it can stay chosen
-                self._choose(x, False)
+        """What each card of the pack does to the Craftpower by itself: what
+        changes when it is clicked, so that none has to be let go for it. In any
+        order, as a person would. At the end only the best of each kind are
+        still chosen."""
+        gains, held, shown = {}, [], 0
+        for x, kind in random.sample(cards, len(cards)):
+            same = [c for c, k in held if k == kind]
+            if same and self.switches and not self._choose(x, tries=1):
+                self.switches = False
+                logging.info("Schemacraft: a card has to be let go before the next")
+            if same and not self.switches and not v.card_chosen(frame(), x):
+                for c in same:
+                    self._choose(c, False)
+                held = [h for h in held if h[1] != kind]
+                shown = sum(gains[c] for c, _k in held)
+            if not self._choose(x):
+                continue
+            _wait(0.35)                     # the number comes after the frame
+            img_now = frame()
+            total = v.craftpower_change(img_now)
+            if total == shown:              # no change, or not there yet
+                _wait(0.6)
+                img_now = frame()
+                total = v.craftpower_change(img_now)
+            held = [h for h in held if v.card_chosen(img_now, h[0])]
+            gains[x] = total - sum(gains[c] for c, _k in held)
+            held.append((x, kind))
+            shown = total
+        for kind in {k for _c, k in held}:
+            best = max((c for c, k in cards if k == kind and c in gains), key=gains.get)
+            same = [c for c, k in held if k == kind]
+            if len(same) == 1 and self.switches:
+                self._choose(best)              # lets go of the other one
+                continue
+            for c in same:
+                if c != best:
+                    self._choose(c, False)
         self.pack = {
             "cards": cards, "gains": gains, "slivers": set(),
             "swaps": {x for x, kind in cards if kind == "id" and v.card_replaces(img, x)},
@@ -749,18 +833,15 @@ class Run:
     def _answer_secret(self):
         """Who waits at the end of the run: the usual one, or one of three."""
         down = self.final_boss == 0
-        for _ in range(EVENT_SCROLLS):      # to the end the choice stands at
-            win_moveTo(random.randint(1450, 1600), random.randint(300, 600))
-            gui.scroll(-5 if down else 5)
-            _wait(randomize_with_profile(0.5))
-        _wait(0.8)
-
         def height():
             bosses, same = v.boss_choices(frame())
             if down:
                 return same
             return bosses[self.final_boss - 1] if len(bosses) >= self.final_boss else None
 
+        # The bosses are counted from the top, so for one of them all the way up.
+        _scroll_until(down, lambda: down and height() is not None)
+        _wait(0.4)
         for _ in range(3):
             y = height()
             if y is None:
@@ -781,8 +862,9 @@ class Run:
         if not free and not decline and self.scrolled < EVENT_SCROLLS:
             logging.info("Schemacraft: event, looking for Decline further down")
             self.scrolled += 1
-            win_moveTo(random.randint(1350, 1650), random.randint(300, 600))
-            gui.scroll(-random.randint(3, 5))
+            if self.scrolled == 1:
+                win_moveTo(random.randint(1350, 1650), random.randint(300, 600))
+            _scroll(True, random.randint(3, 5))
             _wait(randomize_with_profile(0.8))
             return
         if free:
@@ -873,7 +955,9 @@ class Run:
     def _spend_slivers(self, img):
         """Press a sliver button that is lit; False when there is none left to
         try. Each a few times at most in one Respite."""
-        for name, at in SLIVERS:
+        shift = v.respite_shift(img)
+        for name, (x, y) in SLIVERS:
+            at = x, y + shift
             if self.spent.count(name) < 3 and v.is_lit(img, *at):
                 self.spent.append(name)
                 logging.info("Schemacraft: spending slivers, %s", name)
@@ -947,6 +1031,8 @@ class Run:
                         for x, gain, rolls, full in found
                         if not (full and self.no_recruit)), reverse=True)
         logging.info("Schemacraft: temptation %s", found)
+        if not found:
+            logging.warning("Schemacraft: no offer could be read, see %s", _keep_picture())
         for value, x in worth:
             if value > A_SLIVER:
                 _tap((x, 690), 0.7, (180, 90))
@@ -1015,12 +1101,11 @@ class Run:
 
     def on_elite(self, img):
         self.elite = True
-        cards = (50, 280, 1840, 60)
-        if _until(lambda f: v.find(f, "decline", cards), 6) is not None:
+        if _until(lambda f: v.elite_option(f, "decline"), 6) is not None:
             _wait(0.5)                  # they fade in after the title
             img = frame()
         for name in ("recruit", "upgrade", "decline")[self.no_recruit:]:
-            at = v.find(img, name, cards)
+            at = v.elite_option(img, name)
             if at:
                 _tap((at[0], 640), size=(200, 160))
                 if self._press(CONFIRM_ELITE):
@@ -1082,7 +1167,8 @@ def _give_up(why):
 def play(run):
     """One run, from wherever the game is, to its results. True when it was
     played to the end, False when the weekly limit is reached."""
-    last, same, since, known = None, 0, time.time(), None
+    last, same, since = None, 0, time.time()
+    known = "battle" if run.pending is not None else None   # started in a node
     unsure = 0                      # times in a row a screen was not mastered
     while True:
         _wait(0.3)
