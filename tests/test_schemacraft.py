@@ -429,6 +429,52 @@ def test_a_beaten_boss_is_not_gone_back_to():
     assert board.boss() is None and view.nodes[-1, 0] == v.CLEARED
 
 
+def test_bosses_of_all_schemas_before_are_not_gone_back_to(monkeypatch, tmp_path):
+    run, _taps = _run(monkeypatch, tmp_path, _canvas())
+    run._new_schema(1)
+    for schema, step in ((2, (1, 0)), (3, (2, 0)), (4, (3, 0))):
+        run.pending = step              # onto the boss, then the clear screen
+        run._new_schema(schema)
+    assert run.board.beaten == {(0, 0), (-3, 0), (-5, 0)}
+    _schema, board, _pending = S.load_progress()    # also after a restart
+    for known in (run.board, board):
+        view = _map((900, 500), {(-1, 0): v.CLEARED, (-2, 0): v.CLEARED,
+                                 (-3, 0): v.BOSS, (1, 0): v.OPEN})
+        view.edges |= {frozenset(((c, 0), (c + 1, 0))) for c in range(-3, 1)}
+        known.update(view)
+        assert known.boss() is None and known.choose(view, 4, 5, 3) == (1, 0)
+    run._new_schema(1)
+    assert not run.board.beaten
+
+
+def test_a_drag_does_not_begin_on_a_node(monkeypatch, tmp_path):
+    run, _taps = _run(monkeypatch, tmp_path, _canvas())
+    starts = []
+    monkeypatch.setattr(S, "win_moveTo", lambda x, y, **k: starts.append((x, y)))
+    monkeypatch.setattr(S, "win_dragTo", lambda *a, **k: None)
+    monkeypatch.setattr(S, "_park", lambda: None)
+    view = _map((900, 500), {(1, 0): v.CLEARED, (-1, 0): v.CLEARED})
+    for _ in range(200):
+        run._pull(0, 0, view)
+    assert all(abs(x - a) + abs(y - b) > 115 for x, y in starts for a, b in view.at.values())
+
+
+@pytest.mark.parametrize("closes", (True, False))
+def test_a_node_out_of_reach_is_closed(monkeypatch, tmp_path, closes):
+    img, keys = _canvas(), []
+    _paste(img, "rolls", 1660, 790)         # shows through, faint or not
+    _paste(img, "unreachable", 1602, 948)
+    assert v.scene(img) == "unreachable"
+    run, taps = _run(monkeypatch, tmp_path, img)
+    monkeypatch.setattr(S, "_wait", lambda *a: None)
+    monkeypatch.setattr(S.gui, "press", keys.append)
+    if closes:
+        monkeypatch.setattr(S, "frame", _canvas)
+    S._SCREENS["unreachable"](run, img)
+    (x, y), = taps
+    assert abs(x - 960) + abs(y - 540) > 115 and keys == ([] if closes else ["esc"])
+
+
 @pytest.mark.parametrize("costs, tap", (((201, 412), (1430, 523)), ((201,), (1430, 311))))
 def test_an_event_is_declined_unless_a_gain_is_free(monkeypatch, tmp_path, costs, tap):
     img = _canvas()

@@ -98,6 +98,7 @@ _SCENES = (
     ("startteam",   "startteam",   (160, 20, 320, 90)),
     ("prebattle",   "tobattle",    (1590, 920, 250, 100)),
     ("node",        "enter",       (1560, 900, 260, 130)),
+    ("unreachable", "unreachable", (1560, 900, 260, 130)),    # a node looked at from afar
     ("map",         "rolls",       (1640, 775, 140, 75)),
     ("menu",        "continue",    (1500, 860, 280, 110)),
     ("menu",        "fresh",       (1500, 740, 280, 90)),
@@ -537,6 +538,18 @@ class Board:
         self.lost = 0           # tries of the fight there
         self.hint = None        # which way the final boss is, see final_boss_way
         self.over = 0           # levels the enemies gained by rolls over the limit
+        self.beaten = set()     # bosses of the schemas before, which keep their looks
+
+    def following(self, step=None):
+        """The empty board of the next schema, which begins on the boss just
+        beaten: at `step` from the train, or under it. It knows the bosses
+        beaten so far, as they stay on the map and look like the one to beat."""
+        c, r = step or (0, 0)
+        c, r = self.train[0] + c, self.train[1] + r
+        board = Board()
+        board.beaten = {(bc - c, br - r) for bc, br in self.beaten | {(c, r)}}
+        board.nodes = {n: CLEARED for n in board.beaten}
+        return board
 
     def update(self, view):
         tc, tr = self.train
@@ -582,7 +595,8 @@ class Board:
                 "rests": sorted(self.rests), "heading": self.heading,
                 "lost": self.lost,
                 "visits": [[*n, k] for n, k in self.visits.items()],
-                "done": self.done, "partial": self.partial, "over": self.over}
+                "done": self.done, "partial": self.partial, "over": self.over,
+                "beaten": sorted(self.beaten)}
 
     @classmethod
     def from_dict(cls, data):
@@ -599,6 +613,7 @@ class Board:
         board.visits = {(c, r): k for c, r, k in data["visits"]}
         board.done, board.partial = data["done"], data["partial"]
         board.over = data.get("over", 0)
+        board.beaten = {tuple(e) for e in data.get("beaten", ())}
         return board
 
     def moved(self, step):

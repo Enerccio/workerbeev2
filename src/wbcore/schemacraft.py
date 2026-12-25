@@ -270,8 +270,9 @@ class Run:
         _tap(COMMENCE, 2.0)
 
     def _new_schema(self, n):
+        self.board = self.board.following(self.pending) if n > max(1, self.schema) \
+            else v.Board()
         self.schema = n
-        self.board = v.Board()
         self.looked = None
         self.pending = None
         self.loaded = False
@@ -460,11 +461,13 @@ class Run:
                      "seen" if self.board.boss() else "not seen")
         return True
 
-    def _pull(self, dx, dy):
+    def _pull(self, dx, dy, view=None):
         """Drag the mouse that far, around the middle of the map, where no
-        button is."""
-        start = (900 - dx // 2 + random.randint(-25, 25),
-                 480 - dy // 2 + random.randint(-25, 25))
+        button is. Not from a node of the view: that can count as a click on
+        it and open what it is."""
+        start = _off_nodes(view, lambda spread: (
+            900 - dx // 2 + random.randint(-spread, spread),
+            480 - dy // 2 + random.randint(-spread, spread)))
         win_moveTo(*start)
         win_dragTo(start[0] + dx, start[1] + dy, duration=randomize_with_profile(0.7))
         _park()
@@ -476,7 +479,7 @@ class Run:
         not the same sideways as up: how far is learned on the way."""
         pull = [int(max(-most, min(most, want / ratio))) for want, ratio, most
                 in zip((dx, dy), self.follows, (620, 340))]
-        self._pull(*pull)
+        self._pull(*pull, view)
         _img, seen = self._settled_map(0.25)
         if seen is None and beyond:
             seen = self._beyond(view, pull)
@@ -552,6 +555,18 @@ class Run:
             if gone == 4:
                 break
         return None, None
+
+    def on_unreachable(self, img):
+        """A node out of reach was clicked, and what it is covers the die.
+        A click beside the nodes closes that, else Esc."""
+        logging.info("Schemacraft: closing a node that is out of reach")
+        view = v.read_map(img) or v.View({}, {})
+        view.at["shown"] = (960, 540)       # it was moved to the middle
+        _tap(_off_nodes(view, lambda _spread: (random.randint(350, 1350),
+                                               random.randint(250, 750))), 1.0, (20, 20))
+        if v.scene(frame()) == "unreachable":
+            gui.press("esc")
+            _wait(1.0)
 
     def on_node(self, img):
         if self.pending is None:
@@ -1143,6 +1158,7 @@ _SCREENS = {
     "final": Run.on_final,
     "map": Run.on_map,
     "node": Run.on_node,
+    "unreachable": Run.on_unreachable,
     "prebattle": Run.on_prebattle,
     "battle": Run.on_battle,
     "report": Run.on_report,
@@ -1167,6 +1183,16 @@ _SCREENS = {
     "sinnerpacks": Run.on_sinnerpacks,
     "elite": Run.on_elite,
 }
+
+
+def _off_nodes(view, place):
+    """A random place on none of the view's nodes: `place` gives one for how
+    far it may stray, which is more the longer none is found."""
+    for spread in range(25, 225, 5):
+        x, y = place(spread)
+        if view is None or all(abs(x - a) + abs(y - b) > 115 for a, b in view.at.values()):
+            break
+    return x, y
 
 
 def _keep_picture():
