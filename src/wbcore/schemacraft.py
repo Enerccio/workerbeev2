@@ -18,6 +18,8 @@ import time
 
 import cv2
 
+from bridge.bridge import BridgeError
+
 from . import schemacraft_vision as v
 from .utils import params as p
 from .utils import telemetry as tele
@@ -33,6 +35,7 @@ BATTLE_LIMIT = 15 * 60      # seconds in one fight
 EVENT_SCROLLS = 6
 MOST_NOTCHES = 30               # of the wheel, to the end of any list of choices
 EGO_ANIMATIONS = 60         # seconds after which none can be left in the queue
+BRIDGE_LIMIT = 5            # commands the mouse device may miss in ten minutes
 SAME_LIMIT = 10             # times one screen is handled without it changing
 
 DIE = (1602, 815)
@@ -44,6 +47,7 @@ CONFIRM_ELITE = (1693, 1020)
 # What a Temptation is weighed with, in Craftpower: a roll (going without is
 # a level for the enemies), who leaves a full team, and what is worth the while.
 A_ROLL, A_ROLL_LATE, A_FIGHTER, A_SLIVER = 8, 20, 20, 10
+EQUIP = (1562, 920)         # one of two E.G.O for the same place
 SELECT = (1673, 905)
 COMMENCE = (1715, 980)
 DEAL_TEAM = (1474, 983)     # Reshuffle Randomized Team; also deals the first one
@@ -813,6 +817,7 @@ class Run:
                 if _until(lambda f: v.is_blue_button(f, *CONFIRM_PACK), 1.2) is None:
                     continue            # it wants more cards
                 self._settle(joining)
+                self.pack["egos"] = sorted(egos[:i + (got is egos)])
                 if self._press(CONFIRM_PACK):
                     return              # a full team asks next who has to go
         raise UnknownScreen("no choice of cards lit Confirm")
@@ -890,6 +895,19 @@ class Run:
         current one: it was chosen for the Craftpower that adds."""
         logging.info("Schemacraft: replacing the current one")
         _tap(v.find(img, "swap", (980, 750, 220, 110)), 1.5)
+
+    def on_sameslot(self, img):
+        """Both E.G.O chosen go to the same place of a sinner: the one that
+        adds more Craftpower gets it, the other turns into slivers."""
+        egos = self.pack and self.pack.get("egos") or []
+        shown = v.slot_choice(img)
+        if len(egos) == len(shown):         # in the order they have in the pack
+            best = max(range(len(egos)), key=lambda i: self.pack["gains"][egos[i]])
+            if not shown[best][1]:
+                _tap((shown[best][0], 540), 0.7, (100, 130))
+        logging.info("Schemacraft: one of two E.G.O for the same place")
+        if not self._press(EQUIP):
+            raise UnknownScreen("none of the two E.G.O could be equipped")
 
     def _pick_losses(self, cards, wanted):
         for card in cards:
@@ -1062,7 +1080,11 @@ class Run:
         for x, y, _bars in v.uptie_cards(img):
             _tap((x, y), size=CARD)
             if self._press(SELECT):
+                # It stays for a moment, and is not another one to choose from.
+                _until(lambda f: v.scene(f) != "respiteup" or None, 4)
                 return
+            if v.scene(frame()) != "respiteup":
+                return                  # it was only on its way out
         raise UnknownScreen("no identity could be uptied")
 
     def on_schemaclear(self, img):
@@ -1136,6 +1158,7 @@ _SCREENS = {
     "event": Run.on_event,
     "unclaimed": Run.on_unclaimed,
     "swap": Run.on_swap,
+    "sameslot": Run.on_sameslot,
     "teamlimit": Run.on_teamlimit,
     "forfeit": Run.on_forfeit,
     "respite": Run.on_respite,
@@ -1164,12 +1187,27 @@ def _give_up(why):
                         f"{_keep_picture()}")
 
 
+def _bridge_hiccup(exc, misses):
+    """A command to the mouse device got no answer. Let go of everything and
+    go on from the screen as it is, unless that happens again and again."""
+    misses[:] = [at for at in misses if time.time() - at < 600] + [time.time()]
+    if len(misses) > BRIDGE_LIMIT:
+        raise exc
+    logging.warning("Schemacraft: the mouse device missed a command (%s), going on", exc)
+    _wait(1.0)
+    try:
+        gui.mouseUp()
+    except BridgeError as again:
+        logging.warning("Schemacraft: and one more (%s)", again)
+
+
 def play(run):
     """One run, from wherever the game is, to its results. True when it was
     played to the end, False when the weekly limit is reached."""
     last, same, since = None, 0, time.time()
     known = "battle" if run.pending is not None else None   # started in a node
     unsure = 0                      # times in a row a screen was not mastered
+    misses = []                     # when the mouse device did not answer
     while True:
         _wait(0.3)
         if p.LIMBUS_NAME not in (win := gui.getActiveWindowTitle()):
@@ -1184,7 +1222,10 @@ def play(run):
             return True
         if name is None:
             if now.button("Drive") and time.time() - since > 3:
-                now.button("Drive", click=True)     # from the lobby
+                try:
+                    now.button("Drive", click=True)     # from the lobby
+                except BridgeError as exc:
+                    _bridge_hiccup(exc, misses)
                 _wait(2.0)
             # A fight has long animations that hide everything.
             if time.time() - since > (UNKNOWN_IN_FIGHT if known == "battle"
@@ -1196,6 +1237,8 @@ def play(run):
                 except gui.PauseException as exc:
                     pause(exc.window)
                     last, same, since = None, 0, time.time()
+                except BridgeError as exc:
+                    _bridge_hiccup(exc, misses)
             continue
         known = name
         if name == "battle":
@@ -1212,11 +1255,13 @@ def play(run):
             unsure += 1
             if unsure > 2:
                 _give_up(str(exc))
-            logging.info("Schemacraft: %s, trying again", exc)
+            logging.info("Schemacraft: %s, trying again, see %s", exc, _keep_picture())
             _wait(2.0)              # it may still be coming up
         except gui.PauseException as exc:
             pause(exc.window)       # another window came to the front
             last, same, since = None, 0, time.time()
+        except BridgeError as exc:
+            _bridge_hiccup(exc, misses)
         else:
             unsure = 0
         if run.limit_hit and name == "menu":

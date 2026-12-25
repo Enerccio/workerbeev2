@@ -957,8 +957,9 @@ def test_the_final_boss_is_the_one_that_was_set(monkeypatch, tmp_path, boss, y):
     assert all((roll < 0) == (boss == 0) for roll in rolls)
 
 
+@pytest.mark.parametrize("lower", (0, 17))
 @pytest.mark.parametrize("sign, gain", (("plus", 27), ("minus", -27)))
-def test_the_sign_of_an_offer(sign, gain):
+def test_the_sign_of_an_offer(sign, gain, lower):
     img = _canvas()
     blue = (255, 140, 107)
     for i, d in enumerate("27"):
@@ -969,6 +970,7 @@ def test_the_sign_of_an_offer(sign, gain):
     img[783:785, 825:836] = blue            # wider than high, as in the game
     if sign == "plus":
         img[779:789, 830:832] = blue
+    img = np.roll(img, lower, axis=0)       # where the update of 24 Dec 2026 put it
     assert v.offers(img) == [(787, gain, 0, False)]
 
 
@@ -1513,3 +1515,71 @@ def test_a_lost_last_try_is_not_a_win_after_a_flicker(monkeypatch, tmp_path, ago
     run.counted_won, run.won_at = False, S.time.time() - ago
     run.on_final(None)
     assert S.p.RUN_BATTLES_WON == won
+
+
+@pytest.mark.parametrize("fails, ends", ((1, False), (5, False), (6, True)))
+def test_a_missed_mouse_command_does_not_end_the_run(monkeypatch, tmp_path, fails, ends):
+    run, _taps = _run(monkeypatch, tmp_path, _canvas())
+    left, let_go = [fails], []
+
+    def node(_run_, _img):
+        if left[0]:
+            left[0] -= 1
+            raise S.BridgeError("move failed (code 2)")
+        run.finished = True
+    scenes = iter(["node", "menu"] * 20)
+    monkeypatch.setattr(S, "_wait", lambda _s: None)
+    monkeypatch.setattr(S, "gui", type("G", (), {
+        "getActiveWindowTitle": staticmethod(lambda: S.p.LIMBUS_NAME),
+        "mouseUp": staticmethod(lambda: let_go.append(1)),
+        "PauseException": S.gui.PauseException}))
+    monkeypatch.setattr(v, "scene", lambda _img: next(scenes))
+    monkeypatch.setitem(S._SCREENS, "node", node)
+    monkeypatch.setitem(S._SCREENS, "menu", lambda *_: None)
+    if ends:
+        with pytest.raises(S.BridgeError):
+            S.play(run)
+    else:
+        assert S.play(run) is True and len(let_go) == fails
+
+
+@pytest.mark.parametrize("scenes, pressed, clicks", (
+    (["map"], False, 1),                            # already on its way out
+    (["respiteup", "respiteup", "map"], False, 3),
+    (["respiteup", "respiteup", "map"], True, 1)))  # waits until it is gone
+def test_an_uptie_screen_on_its_way_out_is_left_alone(monkeypatch, tmp_path,
+                                                      scenes, pressed, clicks):
+    run, taps = _run(monkeypatch, tmp_path, None)
+    left = list(scenes)
+    monkeypatch.setattr(v, "uptie_cards", lambda _img: [(293 + 269 * i, 345, 1) for i in range(6)])
+    monkeypatch.setattr(run, "_press", lambda *_: pressed)
+    monkeypatch.setattr(S, "frame", lambda: None)
+    monkeypatch.setattr(v, "scene", lambda _img: left.pop(0))
+
+    def until(there, _limit):
+        while left:
+            if there(None):
+                return True
+    monkeypatch.setattr(S, "_until", until)
+    run.on_respiteup(None)
+    assert len(taps) == clicks and not left
+
+
+@pytest.mark.parametrize("gains, chosen, clicked", (
+    ({1488: 20, 1738: 30}, 1, []), ({1488: 40, 1738: 30}, 1, [836]),
+    ({1488: 20, 1738: 30}, 0, [1084]), (None, 1, [])))
+def test_two_ego_for_the_same_place(monkeypatch, tmp_path, gains, chosen, clicked):
+    img = _canvas()
+    note = v.template("sameslot")
+    img[334:334 + note.shape[0], 677:677 + note.shape[1]] = note
+    rates = v.template("packrates")             # the pack shows through
+    img[845:845 + rates.shape[0], 110:110 + rates.shape[1]] = rates // 3
+    left = (836, 1084)[chosen] - 107
+    img[366:684, left:left + 3] = (255, 110, 90)
+    assert v.scene(img) == "sameslot"
+    run, taps = _run(monkeypatch, tmp_path, img)
+    run.pack = gains and {"gains": gains, "egos": [1488, 1738]}
+    pressed = []
+    monkeypatch.setattr(run, "_press", lambda at: pressed.append(at) or True)
+    run.on_sameslot(img)
+    assert [x for x, _y in taps] == clicked and pressed == [S.EQUIP]

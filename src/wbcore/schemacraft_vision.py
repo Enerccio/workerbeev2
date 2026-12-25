@@ -82,6 +82,7 @@ def find_all(frame, name, region=(0, 0, 1920, 1080), conf=0.75, scale=1.0):
 _SCENES = (
     ("unclaimed",   "unclaimed",   (690, 340, 540, 90)),
     ("swap",        "swap",        (980, 750, 220, 110)),
+    ("sameslot",    "sameslot",    (620, 300, 680, 100)),     # two E.G.O for one place
     ("teamlimit",   "teamlimit",   (740, 50, 420, 100)),
     ("forfeit",     "forfeit",     (600, 460, 360, 90)),
     ("final",       "final",       (20, 20, 260, 80)),
@@ -1159,13 +1160,27 @@ def _thin_digit(img):
     return max((float(cand @ soft(_gray(template(name)))), name[1]) for name in _THIN)
 
 
+def slot_choice(frame):
+    """Two E.G.O for one place: [(x, chosen now)], left to right."""
+    out = []
+    for x in (836, 1084):
+        area, _, _ = _crop(frame, (x - 110, 420, 8, 200))       # the blue frame around it
+        b, g, r = (area[:, :, i].astype(int) for i in range(3))
+        out.append((x, bool(((b > 120) & (b > r + 40) & (b > g + 40)).any(axis=1).mean() > 0.5)))
+    return out
+
+
 def offers(frame):
     """Temptation: [(x, Craftpower, rolls it costs, someone has to leave)]."""
     out = []
     for x in (415, 787, 1158):
-        b, g, r = (_crop(frame, (x + 34, 766, 62, 34))[0][:, :, i].astype(int) for i in range(3))
-        mask = ((np.maximum(b, r) > 130) & (abs(b - r) > 30)).astype(np.uint8) * 255
-        read = [_thin_digit(img) for *_box, img in _boxes(mask, 13)]
+        for y in (766, 783):        # lower since the update of 24 Dec 2026
+            b, g, r = (_crop(frame, (x + 34, y, 62, 34))[0][:, :, i].astype(int)
+                       for i in range(3))
+            mask = ((np.maximum(b, r) > 130) & (abs(b - r) > 30)).astype(np.uint8) * 255
+            read = [_thin_digit(img) for *_box, img in _boxes(mask, 13)]
+            if read:
+                break
         if not read or min(read)[0] < 0.7:
             continue
         gain = int("".join(d for _score, d in read))
@@ -1177,6 +1192,6 @@ def offers(frame):
         b, g, r = (_crop(frame, (x - 10, 232, 68, 44))[0][:, :, i].astype(int) for i in range(3))
         cost = _boxes(((r > 90) & (r > g + 50)).astype(np.uint8) * 255, 25)
         rolls = int("".join(_digit(img)[0] for *_box, img in cost) or 0)
-        full = find(frame, "teamsize", (x - 160, 595, 320, 110), 0.7) is not None
+        full = find(frame, "teamsize", (x - 160, 595, 320, 130), 0.7) is not None
         out.append((x, gain, rolls, full))
     return out
