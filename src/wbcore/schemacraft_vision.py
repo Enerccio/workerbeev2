@@ -5,7 +5,7 @@ Everything here works on one BGR frame of 1920x1080 and touches neither the
 mouse nor the game, so it can be checked against screenshots."""
 
 import os
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass, field
 
 import cv2
@@ -379,9 +379,15 @@ def _redness(img):
 def final_boss_way(frame):
     """(right, down) to the final boss, of length 1, by the marker that shows
     where it is from the middle of the map; None when there is none. It pulses,
-    so one look can miss it. Since the update it is larger and half clear."""
+    so one look can miss it. Since the update it is larger and half clear, and
+    at its brightest its ragged red rim tells it better than the face in it."""
     area, x0, y0 = _crop(frame, (100, 100, 1720, 760))
     red, icon, best = _redness(area), _redness(template("finalboss")), (0.65, None)
+    b, g, r = (area[:, :, i].astype(int) for i in range(3))
+    rim = cv2.dilate(((r > 120) & (b < 60) & (g < 60)).astype(np.uint8), np.ones((9, 9)))
+    rims = [(x + w / 2, y + h / 2) for x, y, w, h, _n in
+            cv2.connectedComponentsWithStats(rim)[2][1:]
+            if 115 <= w <= 140 and 115 <= h <= 140]
     for scale in (1.0, 1.65):
         tpl = cv2.resize(icon, None, fx=scale, fy=scale)
         res = np.nan_to_num(cv2.matchTemplate(red, tpl, cv2.TM_CCOEFF_NORMED),
@@ -389,6 +395,11 @@ def final_boss_way(frame):
         _, score, _, (x, y) = cv2.minMaxLoc(res)
         if score > best[0]:
             best = score, (x0 + x + tpl.shape[1] // 2, y0 + y + tpl.shape[0] // 2)
+    for x, y in rims if best[1] is None else ():        # `res`: the larger one
+        left, top = round(x - tpl.shape[1] / 2), round(y - tpl.shape[0] / 2)
+        near = res[max(0, top - 12):top + 13, max(0, left - 12):left + 13]
+        if near.size and near.max() > 0.4:
+            best = float(near.max()), (round(x0 + x), round(y0 + y))
     if best[1] is None:
         return None
     way = np.array((best[1][0] - 960, best[1][1] - 533))
@@ -502,6 +513,27 @@ def read_map(frame):
 
 
 # --- the route -----------------------------------------------------
+def agreed(views):
+    """One view out of several of the same map that differ in what pulses or
+    is covered at times: what at least half of them show."""
+    def often(sets):
+        count = Counter(x for s in sets for x in s)
+        return {x for x, n in count.items() if 2 * n >= len(views)}
+    last = views[-1]
+    out = View({}, {})
+    out.step = last.step
+    for node in often([w.nodes for w in views]):
+        seen = [w for w in views if node in w.nodes]
+        out.nodes[node] = Counter(w.nodes[node] for w in seen).most_common(1)[0][0]
+        out.at[node] = seen[-1].at[node]
+        kinds = Counter(w.kinds[node] for w in seen if w.kinds.get(node))
+        if kinds:
+            out.kinds[node] = kinds.most_common(1)[0][0]
+    out.edges = often([w.edges for w in views])
+    out.ends = often([w.ends for w in views]) - set(out.nodes)
+    return out
+
+
 FREE_SCHEMAS = 3        # up to here nodes are cleared past the roll limit too
 # Clearing is worth it: the levels and packs stay, what a roll over the limit
 # adds to the enemies (as many levels as the schema's number) ends with its
@@ -539,6 +571,8 @@ class Board:
         self.hint = None        # which way the final boss is, see final_boss_way
         self.over = 0           # levels the enemies gained by rolls over the limit
         self.beaten = set()     # bosses of the schemas before, which keep their looks
+        self.behind = set()     # nodes of the schemas before: no way back there
+        self.refused = set()    # clicked in vain, so out of reach for whatever reason
 
     def following(self, step=None):
         """The empty board of the next schema, which begins on the boss just
@@ -549,11 +583,15 @@ class Board:
         board = Board()
         board.beaten = {(bc - c, br - r) for bc, br in self.beaten | {(c, r)}}
         board.nodes = {n: CLEARED for n in board.beaten}
+        board.behind = {(nc - c, nr - r) for nc, nr in self.behind | set(self.nodes)}
+        board.behind.discard((0, 0))
         return board
 
     def update(self, view):
         tc, tr = self.train
         put = lambda n: (n[0] + tc, n[1] + tr)
+        # What lights up can be gone to, so it is none of the old ones.
+        self.behind -= {put(n) for n, state in view.nodes.items() if state in (OPEN, TRAIN)}
         beaten = []
         for node, state in view.nodes.items():
             if state == TRAIN:
@@ -566,7 +604,10 @@ class Board:
             view.nodes[node] = CLEARED
         for edge in view.edges:
             self.edges.add(frozenset(put(n) for n in edge))
-        self.ends.update(put(n) for n in view.ends)
+        old = {n for n in view.nodes if put(n) in self.behind}
+        self.ends.update(put((c, r)) for c, r in view.ends if any(
+            n in view.nodes and n not in old
+            for n in ((c + 1, r), (c - 1, r), (c, r + 1), (c, r - 1))))
         self.elites.update(put(n) for n, kind in view.kinds.items() if kind == "elite")
         self.rests.update(put(n) for n, kind in view.kinds.items() if kind == "respite")
 
@@ -596,7 +637,8 @@ class Board:
                 "lost": self.lost,
                 "visits": [[*n, k] for n, k in self.visits.items()],
                 "done": self.done, "partial": self.partial, "over": self.over,
-                "beaten": sorted(self.beaten)}
+                "beaten": sorted(self.beaten),
+                "behind": sorted(self.behind)}
 
     @classmethod
     def from_dict(cls, data):
@@ -614,6 +656,7 @@ class Board:
         board.done, board.partial = data["done"], data["partial"]
         board.over = data.get("over", 0)
         board.beaten = {tuple(e) for e in data.get("beaten", ())}
+        board.behind = {tuple(e) for e in data.get("behind", ())}
         return board
 
     def moved(self, step):
@@ -637,7 +680,8 @@ class Board:
         # The line to a boss half in sight can be hidden. Until it is seen,
         # any node beside the boss may lead to it.
         return [n for n in ((c + 1, r), (c - 1, r), (c, r + 1), (c, r - 1))
-                if n in self.nodes and (frozenset((node, n)) in self.edges
+                if n in self.nodes and n not in self.behind and n not in self.refused
+                and (frozenset((node, n)) in self.edges
                                         or boss is not None and boss in (node, n))]
 
     def distances(self, start):
@@ -651,7 +695,8 @@ class Board:
         return dist
 
     def uncleared(self):
-        return [n for n, s in self.nodes.items() if s in (OPEN, WAITING, SECRET)]
+        return [n for n, s in self.nodes.items() if s in (OPEN, WAITING, SECRET)
+                and n not in self.behind and n not in self.refused]
 
     def to_do(self):
         """The uncleared nodes a way is known to."""
@@ -775,8 +820,10 @@ class Board:
         tc, tr = self.train
         near = self.distances(self.train)
         reach = {n: (n[0] + tc, n[1] + tr) for n, s in view.nodes.items()
-                 if s == OPEN or s == SECRET and near.get((n[0] + tc, n[1] + tr), 99) <= die}
-        boss_here = next((n for n, s in view.nodes.items() if s == BOSS), None)
+                 if s == OPEN and (n[0] + tc, n[1] + tr) not in self.refused
+                 or s == SECRET and near.get((n[0] + tc, n[1] + tr), 99) <= die}
+        boss_here = next((n for n, s in view.nodes.items() if s == BOSS
+                          and (n[0] + tc, n[1] + tr) not in self.refused), None)
         boss = self.boss()
         from_boss = self.distances(boss) if boss else {}
         far = 99

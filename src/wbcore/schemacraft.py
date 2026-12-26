@@ -228,6 +228,8 @@ class Run:
         self.queued = {}            # fighter: when an E.G.O was last clicked
         self.scrolled = 0           # times the choices of an event were
         self.retries = 0            # presses of Retry that led to no fight
+        self.unseen = 0             # times in a row the train was not found
+        self.vain = (None, 0)       # the node clicked in vain, and how often
         self.unrolled = 0           # clicks on the die in a row that did nothing
 
     # --- the run ---
@@ -313,9 +315,12 @@ class Run:
         img, view = self._settled_map()
         if view is None:
             if v.scene(frame()) == "map":
-                logging.info("Schemacraft: the train is out of sight, resetting the map")
+                self.unseen += 1
+                logging.info("Schemacraft: the train is out of sight, resetting the map%s",
+                             f", see {_keep_picture()}" if self.unseen == 2 else "")
                 self._reset_map()
             return
+        self.unseen = 0
         shown = v.schema_number(img)
         if shown is not None and shown != self.schema:
             logging.info("Schemacraft: the map says schema %d (not %d)",
@@ -384,7 +389,22 @@ class Run:
             after = frame()
             if v.scene(after) == "map" and not v.rolled(after):
                 self.pending = step         # a cleared node is walked to at once
+            elif v.scene(after) in ("map", "unreachable"):
+                self._in_vain(step, at)
         save_progress(self.schema, self.board, self.pending)
+
+    def _in_vain(self, step, at):
+        """The click on that node led nowhere. The second time it is out of
+        reach, whatever the map looks like, and another one is chosen."""
+        node = (self.board.train[0] + step[0], self.board.train[1] + step[1])
+        times = self.vain[1] + 1 if self.vain[0] == node else 1
+        self.vain = (node, times)
+        logging.info("Schemacraft: the click on the node at %s, on the screen at %s, "
+                     "did nothing", step, tuple(at))
+        if times >= 2:
+            self.board.refused.add(node)
+            logging.info("Schemacraft: leaving that node out from now on, see %s",
+                         _keep_picture())
 
     def _not_rolled(self):
         """The click on the die did nothing. Let go of the mouse, and from the
@@ -557,19 +577,27 @@ class Run:
         return False
 
     def _settled_map(self, look=0.5):
-        """The map once it stopped gliding and fading: two looks that agree."""
-        before, gone = None, 0
+        """The map once it stopped gliding and fading: two looks that agree. If
+        something on it keeps changing while the train stays where it is, what
+        most looks show."""
+        before, gone, still = None, 0, []
         for _ in range(8):
             _wait(look)
             img = frame()
             if v.scene(img) != "map":
                 break
             view = v.read_map(img)
-            if view is not None and before is not None and \
-                    view.nodes == before.nodes and view.edges == before.edges and \
-                    abs(view.at[0, 0][0] - before.at[0, 0][0]) < 4 and \
-                    abs(view.at[0, 0][1] - before.at[0, 0][1]) < 4:
+            stays = view is not None and before is not None and \
+                abs(view.at[0, 0][0] - before.at[0, 0][0]) < 4 and \
+                abs(view.at[0, 0][1] - before.at[0, 0][1]) < 4
+            if stays and view.nodes == before.nodes and view.edges == before.edges:
                 return img, view
+            if view is not None:
+                still = [*still, view] if stays else [view]
+            if len(still) >= 5:
+                logging.info("Schemacraft: the map keeps changing (%s), taking what "
+                             "most looks show", _changes(still))
+                return img, v.agreed(still)
             before, gone = view, 0 if view else gone + 1
             if gone == 4:
                 break
@@ -1220,6 +1248,14 @@ def _off_nodes(view, place):
         if view is None or all(abs(x - a) + abs(y - b) > 115 for a, b in view.at.values()):
             break
     return x, y
+
+
+def _changes(views):
+    """What differs between views of one map, for the log."""
+    nodes = {n for w in views for n in w.nodes
+             if len({x.nodes.get(n) for x in views}) > 1}
+    edges = {e for w in views for e in w.edges if any(e not in x.edges for x in views)}
+    return f"nodes {sorted(nodes)}, lines {sorted(sorted(e) for e in edges)}"
 
 
 def _keep_picture():

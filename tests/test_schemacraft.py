@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Schemacraft: numbers, screens and the route, without the game."""
+import json
+import os
 import random
 
 import cv2
@@ -1654,3 +1656,95 @@ def test_two_ego_for_the_same_place(monkeypatch, tmp_path, gains, chosen, clicke
     monkeypatch.setattr(run, "_press", lambda at: pressed.append(at) or True)
     run.on_sameslot(img)
     assert [x for x, _y in taps] == clicked and pressed == [S.EQUIP]
+
+
+def _past_the_boss():
+    """Schema 3 ended with a "?" left undone before its boss; schema 4 begins
+    on that boss, (0, 0), with one node done and one to do."""
+    board = v.Board()
+    board.nodes = {(0, 0): v.CLEARED, (-1, 0): v.SECRET, (1, 0): v.BOSS}
+    board.edges = {frozenset(((-1, 0), (0, 0))), frozenset(((0, 0), (1, 0)))}
+    board = board.following((1, 0))
+    view = _map((900, 500), {(-1, 0): v.CLEARED, (-2, 0): v.CLEARED, (-3, 0): v.SECRET,
+                             (1, 0): v.WAITING})
+    view.edges = {frozenset(((c, 0), (c + 1, 0))) for c in range(-3, 1)}
+    board.nodes[1, 0] = v.CLEARED
+    board.train = (1, 0)
+    board.update(view)
+    return board, view
+
+
+def test_what_was_left_in_an_earlier_schema_stays_there():
+    board, view = _past_the_boss()
+    assert board.behind == {(-1, 0), (-2, 0)}
+    assert board.uncleared() == [(2, 0)] == board.to_do()
+    assert board.choose(view, 4, 0, 3) != (-3, 0)
+    again = v.Board.from_dict(json.loads(json.dumps(board.to_dict())))
+    assert again.behind == board.behind
+    # Without knowing what is behind, it was the one to go to.
+    board.behind = set()
+    assert (-2, 0) in board.to_do()
+
+
+def test_what_lights_up_is_not_behind():
+    board, view = _past_the_boss()
+    view.nodes[-2, 0] = v.OPEN
+    board.nodes.pop((-1, 0))
+    board.update(view)
+    assert board.behind == {(-2, 0)}
+
+
+def test_a_node_clicked_twice_in_vain_is_left_out(monkeypatch, tmp_path):
+    run, taps = _run(monkeypatch, tmp_path, _canvas())
+    run.schema, run.board = 2, v.Board()
+    view = _map((900, 500), {(1, 0): v.OPEN, (0, 1): v.OPEN})
+    view.edges = {frozenset(((0, 0), (1, 0))), frozenset(((0, 0), (0, 1)))}
+    monkeypatch.setattr(run, "_settled_map", lambda *_: (_canvas(), view))
+    monkeypatch.setattr(S, "_until", lambda *_: None)
+    monkeypatch.setattr(S, "_park", lambda: None)
+    for name, value in (("scene", "map"), ("rolled", True), ("die_value", 1),
+                        ("rolls_left", 3), ("schema_number", None), ("enemy_level", None),
+                        ("final_boss_way", None)):
+        monkeypatch.setattr(v, name, lambda _img, value=value: value)
+    for _ in range(3):
+        run.on_map(None)
+    assert taps[0] == taps[1] != taps[2] and len(run.board.refused) == 1
+
+
+def test_a_map_that_keeps_changing_is_read_by_what_most_looks_show(monkeypatch, tmp_path):
+    run, _taps = _run(monkeypatch, tmp_path, _canvas())
+    line = frozenset(((0, 0), (0, 1)))
+    looks = []
+    for i in range(8):
+        view = _map((900, 500), {(0, 1): v.OPEN, **({(1, 0): v.WAITING} if i % 4 == 1 else {})})
+        view.edges = {line} if i % 2 == 0 else set()
+        looks.append(view)
+    monkeypatch.setattr(S, "_wait", lambda _s: None)
+    monkeypatch.setattr(v, "scene", lambda _img: "map")
+    monkeypatch.setattr(v, "read_map", lambda _img: looks.pop(0))
+    _img, view = run._settled_map()
+    assert view.nodes == {(0, 0): v.TRAIN, (0, 1): v.OPEN} and view.edges == {line}
+    assert len(looks) == 3
+
+
+def test_a_map_still_gliding_is_not_taken(monkeypatch, tmp_path):
+    run, _taps = _run(monkeypatch, tmp_path, _canvas())
+    looks = [_map((900 + 20 * i, 500), {}) for i in range(8)]
+    monkeypatch.setattr(S, "_wait", lambda _s: None)
+    monkeypatch.setattr(v, "scene", lambda _img: "map")
+    monkeypatch.setattr(v, "read_map", lambda _img: looks.pop(0))
+    assert run._settled_map() == (None, None)
+
+
+@pytest.mark.parametrize("zoom, seen", ((1, True), (1.5, False)))
+def test_the_final_boss_marker_is_told_by_its_rim_when_it_is_bright(zoom, seen):
+    """A boss node has such a rim too, but a larger one."""
+    path = os.path.join(os.path.dirname(__file__), "data", "schema", "marker_bright.png")
+    icon = cv2.resize(cv2.imread(path), None, fx=zoom, fy=zoom)
+    img = _canvas()
+    h, w = icon.shape[:2]
+    img[215 - h // 2:215 - h // 2 + h, 690 - w // 2:690 - w // 2 + w] = icon
+    way = v.final_boss_way(img)
+    assert (way is not None) is seen
+    if seen:
+        assert way == pytest.approx((-0.65, -0.76), abs=0.03)
