@@ -228,6 +228,7 @@ class Run:
         self.queued = {}            # fighter: when an E.G.O was last clicked
         self.scrolled = 0           # times the choices of an event were
         self.retries = 0            # presses of Retry that led to no fight
+        self.unrolled = 0           # clicks on the die in a row that did nothing
 
     # --- the run ---
     def on_title(self, img):
@@ -342,7 +343,10 @@ class Run:
                 self.board.over += self.schema
                 save_progress(self.schema, self.board)
             _tap(DIE, 1.0, (50, 50))
-            _until(lambda f: v.scene(f) == "map" and v.rolled(f), 8)
+            if _until(lambda f: v.scene(f) == "map" and v.rolled(f), 8) is None:
+                self._not_rolled()
+            else:
+                self.unrolled = 0
             _wait(randomize_with_profile(0.8))
             return
 
@@ -381,6 +385,20 @@ class Run:
             if v.scene(after) == "map" and not v.rolled(after):
                 self.pending = step         # a cleared node is walked to at once
         save_progress(self.schema, self.board, self.pending)
+
+    def _not_rolled(self):
+        """The click on the die did nothing. Let go of the mouse, and from the
+        second time on see whether the game takes clicks at all."""
+        self.unrolled += 1
+        logging.warning("Schemacraft: the die did not roll (%d in a row)", self.unrolled)
+        gui.mouseUp()
+        if self.unrolled < 2 or v.scene(frame()) != "map":
+            return
+        if self._reset_map():
+            logging.info("Schemacraft: other buttons do react")
+        elif self.unrolled >= 4:
+            _give_up("the game does not react to clicks (does it to yours? If "
+                     "not, restart the game; if so, plug the mouse device in again)")
 
     def _check_loaded(self, view):
         """The map kept from before a restart, if it still is the one shown."""
@@ -526,16 +544,17 @@ class Run:
         return None
 
     def _reset_map(self):
-        """Put the map back on the train."""
+        """Put the map back on the train. True when the game reacted."""
         _tap(TEAM_MENU, 1.0, (30, 30))
         for _ in range(3):
             if _until(lambda f: v.scene(f) == "map" or None, 0.5) is None:
                 gui.press("esc")        # the menu is open
                 if _until(lambda f: v.scene(f) == "map", 4) is not None:
                     _wait(0.5)
-                    return
+                    return True
             else:
                 _wait(0.7)
+        return False
 
     def _settled_map(self, look=0.5):
         """The map once it stopped gliding and fading: two looks that agree."""
@@ -1025,6 +1044,8 @@ class Run:
             if self._press(CONFIRM_PACK):
                 logging.info("Schemacraft: slivers spent on the card at %d", card[0])
                 return
+            if v.scene(frame()) != "spend":
+                return                  # it was only on its way out
         logging.info("Schemacraft: nothing to spend the slivers on")
         self.spent += [name for name, _at in SLIVERS] * 3
         _tap((1540, 990), 1.5, (90, 26))        # Cancel
@@ -1035,6 +1056,8 @@ class Run:
             _tap((x, y), size=CARD)
             if self._press(SELECT):
                 logging.info("Schemacraft: slivers spent on an uptie from %d", bars)
+                return
+            if v.scene(frame()) != "useslivers":
                 return
         logging.info("Schemacraft: nobody to uptie with the slivers")
         self.spent += [name for name, _at in SLIVERS] * 3
@@ -1047,6 +1070,10 @@ class Run:
             _tap(card, 0.7, (120, 130))
             if self._press(CONFIRM_ELITE):
                 logging.info("Schemacraft: three slivers for the card at %s", card)
+                # It stays for a moment. Clicks on it again would land on the map.
+                _until(lambda f: v.scene(f) != "upslivers" or None, 4)
+                return
+            if v.scene(frame()) != "upslivers":
                 return
         raise UnknownScreen("nobody could be given the slivers")
 
@@ -1115,7 +1142,7 @@ class Run:
             order.reverse()
         for card in order:
             _tap(card, size=(240, 260))
-            if self._press(CONFIRM):
+            if self._press(CONFIRM) or v.scene(frame()) != "schemaclear":
                 return
         raise UnknownScreen("no schema reward could be confirmed")
 

@@ -475,6 +475,31 @@ def test_a_node_out_of_reach_is_closed(monkeypatch, tmp_path, closes):
     assert abs(x - 960) + abs(y - 540) > 115 and keys == ([] if closes else ["esc"])
 
 
+@pytest.mark.parametrize("reacts, clicks", ((False, 4), (True, 6)))
+def test_a_game_that_takes_no_clicks_is_told(monkeypatch, tmp_path, reacts, clicks):
+    run, _taps = _run(monkeypatch, tmp_path, _canvas())
+    let_go, resets = [], []
+    monkeypatch.setattr(S.gui, "mouseUp", lambda *a, **k: let_go.append(1))
+    monkeypatch.setattr(S.v, "scene", lambda _f: "map")
+    monkeypatch.setattr(run, "_reset_map", lambda: resets.append(1) or reacts)
+    monkeypatch.setattr(S, "_keep_picture", lambda: "here")
+    try:
+        for _ in range(6):
+            run._not_rolled()
+    except S.UnknownScreen as exc:
+        assert not reacts and "does not react to clicks" in str(exc)
+    assert len(let_go) == clicks and len(resets) == clicks - 1
+
+
+def test_no_more_cards_are_clicked_once_the_slivers_are_given(monkeypatch, tmp_path):
+    run, taps = _run(monkeypatch, tmp_path, _canvas())      # the map came up
+    monkeypatch.setattr(S, "_wait", lambda *a: None)
+    monkeypatch.setattr(S.v, "sliver_cards", lambda _f: [(300, 400), (600, 400), (900, 400)])
+    monkeypatch.setattr(run, "_press", lambda *_: False)
+    run.on_upslivers(_canvas())
+    assert taps == [(300, 400)]
+
+
 @pytest.mark.parametrize("costs, tap", (((201, 412), (1430, 523)), ((201,), (1430, 311))))
 def test_an_event_is_declined_unless_a_gain_is_free(monkeypatch, tmp_path, costs, tap):
     img = _canvas()
